@@ -1,0 +1,20 @@
+{
+  "name": "second-brain",
+  "version": "2.27.1",
+  "private": true,
+  "description": "the user's Second Brain: a folder of Markdown notes shown as a spiral galaxy around a black hole. One offline HTML file.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build-brain.mjs",
+    "sample": "node scripts/build-brain.mjs examples/sample-vault --owner \"Sample\" --out dist/second-brain-sample.html",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "markdown-it": "15.0.3",
+    "unpdf": "3.0.0"
+  }
+}

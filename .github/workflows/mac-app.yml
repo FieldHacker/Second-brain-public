@@ -1,0 +1,96 @@
+# Builds the Mac app on a real Mac and has it sync from a test PC, so a change to it is checked before the
+# PC hands it to the user's Mac. Errors show up as annotations on the pull request.
+name: Mac app
+on:
+  pull_request:
+    paths: ['app/mac/**', 'scripts/mac-sync.mjs', '.github/workflows/mac-app.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-sync:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Build the app with Apple's command line tools
+        run: |
+          bash app/mac/build.sh app/mac "$RUNNER_TEMP/Apps/Second Brain.app" ci-test > build.log 2>&1 || { cat build.log; grep -E 'error' build.log | head -30 | sed 's/^/::error::/'; exit 1; }
+          cat build.log
+          plutil -p "$RUNNER_TEMP/Apps/Second Brain.app/Contents/Info.plist"
+          codesign --verify "$RUNNER_TEMP/Apps/Second Brain.app" && echo signed
+      - name: Sync from a test PC, again with nothing new, then after a note is deleted
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/pc"
+          cp -R examples/sample-vault "$RUNNER_TEMP/pc/notes"
+          node scripts/build-brain.mjs "$RUNNER_TEMP/pc/notes" --owner CI --out "$RUNNER_TEMP/pc/brain.html"
+          echo '{"items":[{"id":"x","title":"Unit 4 test","kind":"test","date":"2030-01-01"}]}' > "$RUNNER_TEMP/pc/upcoming.json"
+          node scripts/mac-sync.mjs --vault "$RUNNER_TEMP/pc/notes" --page "$RUNNER_TEMP/pc/brain.html" --upcoming "$RUNNER_TEMP/pc/upcoming.json" \
+            --allow 127.0.0.1 --host 127.0.0.1 --port 8767 > sync-server.log 2>&1 &
+          sleep 2
+          export SB_HOME="$RUNNER_TEMP/home"
+          BIN="$RUNNER_TEMP/Apps/Second Brain.app/Contents/MacOS/SecondBrain"
+          fail() { echo "::error::$1"; cat "$SB_HOME/Library/Logs/SecondBrain.log" 2>/dev/null | sed 's/^/::error::/'; cat sync-server.log; exit 1; }
+          "$BIN" --sync-once --server http://127.0.0.1:8767 | tee first.txt || fail "first sync failed"
+          test -s "$SB_HOME/Library/Application Support/SecondBrain/page.html" || fail "no page"
+          grep -q 'Unit 4 test' "$SB_HOME/Library/Application Support/SecondBrain/upcoming.json" || fail "no upcoming list"
+          want=$(cd "$RUNNER_TEMP/pc/notes" && find . -name '*.md' -not -path '*/.*' -not -path '*/_*' | wc -l)
+          got=$(find "$SB_HOME/Second Brain" -name '*.md' | wc -l)
+          [ "$want" -eq "$got" ] || fail "copied $got notes, expected $want"
+          cmp "$RUNNER_TEMP/pc/notes/Lab/Glovebox.md" "$SB_HOME/Second Brain/Lab/Glovebox.md" || fail "a note differs"
+          "$BIN" --sync-once --server http://127.0.0.1:8767 | tee second.txt
+          grep -q 'page same, upcoming same, 0 notes fetched, 0 removed' second.txt || fail "second sync wasn't empty: $(cat second.txt)"
+          rm "$RUNNER_TEMP/pc/notes/Lab/Glovebox.md"
+          sleep 16   # the PC's list is kept for 15 seconds
+          "$BIN" --sync-once --server http://127.0.0.1:8767 | tee third.txt
+          grep -q '0 notes fetched, 1 removed' third.txt || fail "deleted note not removed: $(cat third.txt)"
+          test ! -e "$SB_HOME/Second Brain/Lab/Glovebox.md" || fail "deleted note still here"
+          "$BIN" --sync-once --server http://127.0.0.1:9 && fail "a sync with no PC should fail" || echo "no PC: failed as it should"
+      - name: The menu bar app starts, syncs and stays up
+        run: |
+          export SB_HOME="$RUNNER_TEMP/home"
+          APP="$RUNNER_TEMP/Apps/Second Brain.app"; LOG="$SB_HOME/Library/Logs/SecondBrain.log"
+          mkdir -p "$SB_HOME/Library/Application Support/SecondBrain"
+          echo '{"server": "http://127.0.0.1:8767"}' > "$SB_HOME/Library/Application Support/SecondBrain/config.json"
+          HASH="$(curl -fsS http://127.0.0.1:8767/app/hash)"
+          bash app/mac/build.sh app/mac "$APP" "$HASH"
+          "$APP/Contents/MacOS/SecondBrain" --window --check-page > app.log 2>&1 &
+          PID=$!
+          sleep 20
+          mkdir -p "$RUNNER_TEMP/shots"; screencapture -x "$RUNNER_TEMP/shots/window.png" || echo "no screenshot"
+          # a small copy of the screen in the log, for reviewers who can't download artifacts
+          sips -s format jpeg -s formatOptions 55 -Z 720 "$RUNNER_TEMP/shots/window.png" --out "$RUNNER_TEMP/shots/small.jpg" >/dev/null && \
+            { echo "SCREENSHOT-BEGIN"; base64 -i "$RUNNER_TEMP/shots/small.jpg" | tr -d '\n'; echo; echo "SCREENSHOT-END"; } || true
+          if kill -0 "$PID"; then echo "still running after 20 s"; else sed 's/^/::error::/' app.log; sed 's/^/::error::/' "$LOG"; exit 1; fi
+          cat "$LOG"
+          grep -q 'started (build '"$HASH"')' "$LOG" || { echo "::error::the app didn't log its start"; exit 1; }
+          grep 'page check:' "$LOG" | grep -q '"notes":53' || { echo "::error::the page didn't start in the window: $(grep 'page check' "$LOG")"; exit 1; }
+          kill "$PID"; sleep 2
+      - name: An older app updates itself from the PC and restarts into the new version
+        run: |
+          export SB_HOME="$RUNNER_TEMP/home"
+          APP="$RUNNER_TEMP/Apps/Second Brain.app"; LOG="$SB_HOME/Library/Logs/SecondBrain.log"
+          HASH="$(curl -fsS http://127.0.0.1:8767/app/hash)"
+          bash app/mac/build.sh app/mac "$APP" an-older-version
+          "$APP/Contents/MacOS/SecondBrain" > app2.log 2>&1 &
+          for i in $(seq 1 90); do grep -q 'restarting into the new version' "$LOG" && break; sleep 2; done
+          sleep 6
+          cat "$LOG"
+          grep -q 'restarting into the new version' "$LOG" || { echo "::error::no update"; sed 's/^/::error::/' "$LOG"; exit 1; }
+          [ "$(plutil -extract SBSourceHash raw "$APP/Contents/Info.plist")" = "$HASH" ] || { echo "::error::the app wasn't replaced"; exit 1; }
+          pgrep -fl "Second Brain.app/Contents/MacOS/SecondBrain" || { echo "::error::the new version didn't start"; exit 1; }
+          grep -c "started (build $HASH)" "$LOG"
+          pkill -f "Second Brain.app/Contents/MacOS/SecondBrain" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-window
+          path: ${{ runner.temp }}/shots/
+          if-no-files-found: ignore
+      - name: Installer script is valid
+        run: for f in app/mac/*.sh; do bash -n "$f"; done
