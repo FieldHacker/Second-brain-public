@@ -2,7 +2,7 @@
   "name": "second-brain",
   "version": "2.27.1",
   "private": true,
-  "description": "the user's Second Brain: a folder of Markdown notes shown as a spiral galaxy around a black hole. One offline HTML file.",
+  "description": "Second Brain: a folder of Markdown notes shown as a spiral galaxy around a black hole. One offline HTML file.",
   "type": "module",
   "license": "MIT",
   "engines": {
