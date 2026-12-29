@@ -1,5 +1,18 @@
 # Second Brain
 
+**Your notes as a galaxy you can fly through.** Point it at a folder of Markdown notes (Obsidian works) and get one offline HTML file.
+
+![A spiral galaxy made from the 53 sample notes, with one arm per folder](docs/galaxy.jpg)
+
+```
+git clone https://github.com/FieldHacker/Second-brain-public
+cd Second-brain-public
+npm ci --omit=dev --ignore-scripts
+npm run sample        # then open dist/second-brain-sample.html in Chrome or Edge
+```
+
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 > **About this repo.** Second Brain started as one person's personal system (notes, ChatGPT/Claude chat imports, Canvas school sync, texts, a Windows tray app and a Mac menu bar app). It is shared so others can build on it. Everything runs on your own machine. Addresses in the docs and tests (`100.64.0.x`, `192.168.1.x`) are placeholders; replace them with your own. Nothing is shared with another device until you name it: in the Windows app set `SB_MAC_IP` (and `SB_PI_IP`), and set `SB_AUTO_UPDATE=1` only if you want it to run whatever is pushed to the repository it was cloned from. Set `BRAIN_OWNER=YourName` for the name the text-announcer speaks. The Raspberry Pi voice assistant ("Atlas") is a separate project.
 
 Your notes as a spiral galaxy around a black hole. Each folder (or tag, or cluster of linked notes) becomes a spiral arm; your most connected notes burn brightest near the core; links are arcs of travelling light. The black hole is ray-traced, so the far side of the galaxy bends over the top of it the way light really does.
