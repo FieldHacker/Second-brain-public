@@ -34,6 +34,8 @@ npm run sample
 
 **Windows:** double-click `Build My Brain (Windows).bat`, pick your notes folder, and `my-brain.html` opens in your browser. Run it again whenever your notes change; it remembers the folder.
 
+**Mac and Linux:** run `sh build-my-brain.sh` from the repository root and enter your notes folder path without quotes. The script builds `my-brain.html` and opens it in your browser. Press Enter on the next run to reuse the last successful folder, or type a different path.
+
 **Any system:**
 
 ```
