@@ -28,11 +28,12 @@ export function createRouter({ jobs, brain, settingsPath, settings = {}, model, 
   const flag = config.pauseFlag || (jobs && join(dirname(jobs), 'gaming.flag'))
     || (settingsPath && join(dirname(settingsPath), '..', 'gaming.flag'));
 
-  return async function route(task, { kind = 'advanced', contextSize = 0 } = {}) {
+  return async function route(task, { kind = 'advanced', contextSize = 0, depth, newChat = false } = {}) {
     const messages = typeof task === 'string' ? [{ role: 'user', content: task }] : task;
     if (!Array.isArray(messages) || !messages.length || messages.some(m => !['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string'))
       throw new Error('route needs a task string or text messages');
     if (!Number.isFinite(contextSize) || contextSize < 0) throw new Error('contextSize must be a nonnegative token count');
+    if (depth !== undefined && !['quick', 'normal', 'deep'].includes(depth)) throw new Error('depth must be quick, normal, or deep');
     const chars = messages.reduce((n, m) => n + m.content.length, 0);
     if (!chars) throw new Error('route needs a nonempty task');
     let fallback;
@@ -56,10 +57,10 @@ export function createRouter({ jobs, brain, settingsPath, settings = {}, model, 
     const d = delegation ?? createDelegation({ jobs, brain, client: 'Second Brain router', only: new Set([config.cloud]) });
     if (!d || (d.targets && !d.targets.includes(config.cloud))) throw new Error(`Router needs ${config.cloud} delegation; configure SECOND_BRAIN_INDEX and its CLI/settings`);
     const prompt = typeof task === 'string' ? task : messages.map(m => `${m.role.toUpperCase()}:\n${m.content}`).join('\n\n');
-    let r = await d.call(`ask_${config.cloud}`, { task: prompt, depth: easy ? 'quick' : 'normal', wait_seconds: 110 });
+    let r = await d.call(`ask_${config.cloud}`, { task: prompt, depth: depth || (easy ? 'quick' : 'normal'), ...(newChat ? { new_chat: true } : {}), wait_seconds: 110 });
     while (r.ok && r.status === 'working') r = await d.call('delegation_result', { job: r.job, wait_seconds: 110 });
     if (!r.ok || typeof r.answer !== 'string' || !r.answer.trim()) throw new Error(r.error || 'Delegation returned no answer');
-    return { answer: r.answer.trim(), provider: config.cloud, model: config.cloud, ...(fallback ? { fallback } : {}) };
+    return { answer: r.answer.trim(), provider: config.cloud, model: r.model || config.cloud, ...(fallback ? { fallback } : {}) };
   };
 }
 

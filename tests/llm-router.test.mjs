@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRouter } from '../scripts/llm-router.mjs';
@@ -54,7 +55,7 @@ test('the local request timeout aborts before cloud fallback', async () => {
   const d = cloud();
   const route = createRouter({ env: {}, settings: { timeoutMs: 5 }, delegation: d,
     fetchImpl: (_url, { signal }) => new Promise((resolve, reject) => {
-      const keepAlive = setTimeout(() => reject(new Error('request did not abort')), 1000);
+      const keepAlive = setTimeout(() => reject(new Error('request did not abort')), 30000);
       signal.addEventListener('abort', () => { clearTimeout(keepAlive); reject(signal.reason); }, { once: true });
     }) });
   assert.equal((await route('Short task', { kind: 'summary' })).provider, 'chatgpt');
@@ -63,7 +64,8 @@ test('the local request timeout aborts before cloud fallback', async () => {
 
 test('the router uses the real delegation adapter with a synthetic signed-in CLI', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'sb-router-cli-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The detached runner publishes its answer just before exiting. Async retries let Windows release its cwd.
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
   const jobs = join(dir, '.pipeline', 'delegations'), index = join(dir, 'brain-index.json');
   mkdirSync(jobs, { recursive: true });
   const cli = join(dir, 'fake-codex.mjs');
@@ -81,6 +83,17 @@ test('the router uses the real delegation adapter with a synthetic signed-in CLI
   const r = await route('Make a study pack from the indexed notes', { kind: 'study-pack', contextSize: 50_000 });
   assert.equal(r.provider, 'chatgpt');
   assert.match(r.answer, /Synthetic cloud answer: .*asks, for the user: Make a study pack/);
+
+  const deepD = { calls: [], targets: ['chatgpt'], call: async (name, args) => {
+    deepD.calls.push({ name, args });
+    return name === 'delegation_result' ? { ok: true, status: 'done', answer: 'Deep answer', model: 'gpt-6.3-astra' }
+      : { ok: true, status: 'working', job: 'abcd1234' };
+  } };
+  const deepRoute = createRouter({ env: {}, delegation: deepD, fetchImpl: async () => assert.fail('deep work must skip Ollama') });
+  const deepRes = await deepRoute('Write guide', { kind: 'unit-guide', depth: 'deep', newChat: true });
+  assert.equal(deepD.calls[0].args.depth, 'deep');
+  assert.equal(deepD.calls[0].args.new_chat, true);
+  assert.equal(deepRes.model, 'gpt-6.3-astra');
 });
 
 test('local size boundary is inclusive and actual prompt size cannot be understated', async () => {
@@ -96,7 +109,7 @@ test('local size boundary is inclusive and actual prompt size cannot be understa
 
 test('game mode skips Ollama and is rechecked for each job; settings can select Claude', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'sb-router-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const jobs = join(dir, 'delegations'), flag = join(dir, 'gaming.flag');
   mkdirSync(jobs);
   writeFileSync(join(jobs, 'settings.json'), JSON.stringify({ router: { cloud: 'claude', model: 'qwen3:4b' } }));

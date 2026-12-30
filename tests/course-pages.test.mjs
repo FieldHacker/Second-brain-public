@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { findCourses, writeCoursePages, schoolYear } from '../scripts/course-pages.mjs';
 
 const NOW = new Date(2026, 11, 9, 18, 0);
@@ -43,4 +44,26 @@ test('course pages: due items, recent notes, units, Canvas modules, and a course
   put(v, 'School/Math/2025-26/AP Calc AB/AP Calc AB.md', 'my own note');
   writeCoursePages(v, store, { now: NOW });
   assert.equal(readFileSync(join(v, 'School/Math/2025-26/AP Calc AB/AP Calc AB.md'), 'utf8'), 'my own note', 'never overwrites a real note');
+});
+
+test('course pages: a bare day in a note is that day in New York too, not the evening before', () => {
+  const v = mkdtempSync(join(tmpdir(), 'cp-'));
+  put(v, 'School/Science/2026-27/Physics/Units/Guide.md', '---\ntitle: "Guide"\nupdated: 2026-12-25\n---\nx');
+  put(v, 'School/Science/2026-27/Physics/Late.md', '---\ntitle: "Late"\ncreated: 2026-12-25T02:30:00Z\n---\nx');
+  const code = `import { writeCoursePages } from ${JSON.stringify(new URL('../scripts/course-pages.mjs', import.meta.url).href)};
+    writeCoursePages(process.argv[1], { items: [] }, { now: new Date(2026, 11, 26, 9) });`;
+  execFileSync(process.execPath, ['--input-type=module', '-e', code, v], { env: { ...process.env, TZ: 'America/New_York' } });
+  const page = readFileSync(join(v, 'School/Science/2026-27/Physics/Physics.md'), 'utf8');
+  assert.match(page, /\|Late\]\] · 2026-12-24/, 'half past nine in the evening of the 24th');
+  assert.match(page, /\|Guide\]\] · 2026-12-25/);
+});
+
+test('the folder with My notes from Notion is no unit of a past year\'s course page', () => {
+  const v = mkdtempSync(join(tmpdir(), 'cp-')), c = 'School/Math/2025-26/AP Calc AB';
+  put(v, `${c}/Unit 1/Limits.md`, 'limits');
+  put(v, `${c}/Notion notes/Unit 1 - My notes.md`, 'x');
+  writeCoursePages(v, { items: [] }, { now: NOW });
+  const page = readFileSync(join(v, c, 'AP Calc AB.md'), 'utf8');
+  assert.match(page, /### Unit 1/);
+  assert.doesNotMatch(page, /### Notion notes/);
 });

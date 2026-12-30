@@ -1,6 +1,6 @@
 {
   "name": "second-brain",
-  "version": "2.27.1",
+  "version": "2.28.0",
   "private": true,
   "description": "Second Brain: a folder of Markdown notes shown as a spiral galaxy around a black hole. One offline HTML file.",
   "type": "module",

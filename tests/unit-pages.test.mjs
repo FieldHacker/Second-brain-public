@@ -40,7 +40,7 @@ const store = { items: [
   { title: 'Nervous System Terminology Quiz', kind: 'test', date: '2026-12-11', course: 'Anatomy', source: `[[${NS}/Nervous System Terminology Quiz]]` },
   { title: 'Skeletal system test', kind: 'test', date: '2026-12-08', course: 'Anatomy' },
   { title: 'Bring a lab coat', kind: 'task', date: '2026-12-12', course: 'Anatomy' },
-  { title: 'Calc homework', kind: 'due', date: '2026-12-10', course: 'AP Calc BC Honors' },
+  { title: 'Calc homework', kind: 'due', date: '2026-12-10', course: 'AP Calc BC' },
 ] };
 
 test('units follow the teacher: Canvas modules in order, notes matched to them, tests and guides', () => {
@@ -107,4 +107,28 @@ test('the local model sums up each unit once, the unit taught most recently firs
   assert.match(page, /- Neurons fire action potentials\.\n\n\*Summed up by m on 2026-12-09/);
   assert.match(page, /### What to study\n\n- Label a neuron/);
   assert.match(page, /^gist: "Neurons fire action potentials\."$/m);
+});
+
+test("a day-only Canvas due date is that day here, not the evening before", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    const v = vault();
+    put(v, `${NS}/Reflex lab.md`, '---\nsource: canvas\ntype: assignment\ndue: "2030-03-12"\n---\n# Reflex lab');
+    writeCoursePages(v, store, { now: NOW });
+    assert.match(readFileSync(join(v, `${A}/Units/Nervous System 1 & 2 Copy.md`), 'utf8'), /Reflex lab\]\] · due 2030-03-12/);
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
+});
+
+test('My notes from Notion and what tests lean on are no unit of a course without Canvas', () => {
+  const v = mkdtempSync(join(tmpdir(), 'units-')), c = 'School/Science/2026-27/Robotics';
+  put(v, `${c}/Robotics.md`, '---\nsource: apple-notes-hub\n---\n# Robotics');
+  put(v, `${c}/Gears/Gears.md`, '---\nsource: apple-notes\n---\ngear ratios');
+  put(v, `${c}/Notion notes/Gears - My notes.md`, '---\nsource: notion\n---\nmy words');
+  put(v, `${c}/What tests lean on.md`, '---\nsource: test-pattern\n---\n- 2026-12-01 | topics: gears');
+  const plan = coursePlans(v, { items: [] }, NOW);
+  const text = JSON.stringify([...(plan.values?.() || plan)]);
+  assert.match(text, /"name":"Gears"/);
+  assert.doesNotMatch(text, /"name":"Notion notes"/);
+  assert.doesNotMatch(text, /What tests lean on/);
 });

@@ -48,7 +48,7 @@ export function upcomingForPage(store, now = new Date()) {
 
 // Today's list: open items from three days back to two weeks ahead, in the groups the Upcoming note uses.
 export function todayGroups(items, now = new Date(), days = 14) {
-  const open = items.filter(i => !i.done).map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= -3 && i.n <= days)
+  const open = items.filter(i => !i.done).map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= (i.kind === 'test' || i.kind === 'event' ? 0 : -3) && i.n <= days)
     .sort((a, b) => a.n - b.n || (a.time || '99').localeCompare(b.time || '99') || a.title.localeCompare(b.title));
   const rules = [['overdue', 'Overdue', i => i.n < 0], ['today', 'Today', i => i.n === 0], ['tomorrow', 'Tomorrow', i => i.n === 1],
     ['week', 'This week', i => i.n < 7], ['later', 'Later', () => true]];

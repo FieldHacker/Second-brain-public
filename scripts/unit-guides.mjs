@@ -150,7 +150,8 @@ export function courseUnits(vault, course) {
   for (const d of dirs(join(vault, course.rel))) {
     if (d === 'Canvas' || NOT_UNIT.test(d)) continue;
     const items = notesUnder(vault, `${course.rel}/${d}`).flatMap(noteItems).map(it => ({ ...it, folder: d }));
-    if (fromCanvas) mine.push(...items); else unitFor(d).items.push(...items);
+    // My notes from Notion (notion-sync.mjs) are about the units, not one of them
+    if (fromCanvas || d === 'Notion notes') mine.push(...items); else unitFor(d).items.push(...items);
   }
   const list = [...units.values()], loose = [];
   const own = course.course.toLowerCase();

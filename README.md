@@ -62,6 +62,17 @@ The notes folder can be an Obsidian vault or any folder of `.md` files. Wikilink
 
 The output contains the full text of your notes. Keep it private.
 
+### Search by meaning
+
+Search can also find a note that shares no words with your question. Run this once, and again after your notes change:
+
+```
+node scripts/meaning.mjs brain-index.json --out meaning.json --pull
+```
+
+It uses a small embedding model (118 MB) in Ollama on your own computer. Keep `meaning.json` in the same folder as
+`similar.json`; the MCP server's `search_brain` then uses it. Without it, search goes by words alone.
+
 ## Import your ChatGPT history
 
 Request your data from ChatGPT (Settings → Data controls → Export data), download the zip it emails you, then turn every chat into a note:
@@ -282,7 +293,7 @@ from the Canvas sync's `canvas-index.json` (submitted ones count as done), and t
 events that the local model (Ollama, `qwen3:14b`) finds in notes changed in the last week, such as a teacher
 saying "the test is tomorrow" in a lecture transcript. Each note is read once per change; imported chats,
 Canvas pages and hubs are skipped. It writes the readable `Upcoming.md` into the notes and, with `--mirror`,
-a copy of the list elsewhere. the user ticks a box in `Upcoming.md` to mark something done (untick to bring it
+a copy of the list elsewhere. The user ticks a box in `Upcoming.md` to mark something done (untick to bring it
 back); the ticks are read on the next run and by the MCP server at once. The Windows app runs it every 30 minutes (tray menu: "What's coming up").
 
 The MCP server finds that list beside the index (or take `--upcoming <file>`, `off` to switch it off) and
@@ -316,8 +327,8 @@ becomes one line of text (`v = Δx/Δt`). When new notes are written, the page a
 the index are rebuilt, so `search_brain` finds "physics unit 5 homework" and `read_note` reads its pages.
 
 A file whose size and time haven't changed is skipped, a note someone edited (its `import_hash` no longer
-matches) is kept, a note it didn't write is never touched, and nothing is deleted. Old `.doc`, `.ppt` and
-`.xls` files and scanned PDFs get a note that says their text couldn't be read; pictures get none. A run
+matches) is kept, a note it didn't write is never touched, and nothing is deleted. Old `.doc` and
+`.ppt` files are read too. Old `.xls` files and scanned PDFs get a note that says their text couldn't be read; pictures get none. A run
 starts no new file after 5 minutes; the rest wait for the next run.
 
 ## Unit study guides
@@ -340,6 +351,45 @@ material changes, at most every 12 hours (at once when a new test is listed), tw
 and never past the monthly budget (`--guide-budget`, $5). `.pipeline\unit-guides.json` keeps each guide's material
 hash, the month's spending and how the last run went. `node scripts/unit-guides.mjs --vault <notes> --store
 <.pipeline/unit-guides.json> --dry-run` lists each course's units, which notes went where, and what would be made.
+
+## Notion: study guides and due dates on every device
+
+If you study in [Notion](https://www.notion.com), `scripts/notion-sync.mjs` keeps a page there in step with your notes. Each
+thing has one home, so nothing is edited in two places:
+
+| In Notion | Comes from | What flows back |
+| --- | --- | --- |
+| **Study guides** | this school year's unit study guides | what you write under **My notes** on a guide, saved as a note in the course's `Notion notes/` folder |
+| **Due** | school items on the Upcoming list | ticking **Done** marks the item done; unticking doesn't bring it back. A row you add yourself joins the list |
+| **Class notes** | notes in `School/<Subject>/<Year>/<Course>/`, with a year like `2026-27` | a page you make with a photo of the board gets typed notes under it |
+
+To set it up:
+
+1. In Notion's [integration settings](https://www.notion.so/profile/integrations), make an internal integration that may read,
+   update and insert content, and copy its secret.
+2. Make an empty page for the sync. On that page, open **•••**, then **Connections**, and add your integration.
+3. Save `.pipeline/notion-export/config.json`. `parentPageId` is the 32-character code at the end of the page's link:
+
+   ```json
+   { "token": "your integration secret", "parentPageId": "the page's ID" }
+   ```
+
+4. Run it. The first run makes the three databases:
+
+   ```
+   node scripts/notion-sync.mjs --vault "C:\path\to\notes" --upcoming .pipeline/upcoming.json
+   ```
+
+`scripts/upcoming.mjs` also runs the sync each time once that file has a token beside its list (`--no-notion` skips it). Without
+a token, nothing is sent and Notion is never contacted.
+
+- **What is sent.** Only the three things in the table. Items that came from texts, health, family or personal notes are left out
+  of Due. Everything else in your notes stays on your computer.
+- **The token is a password.** Keep the config file private. `.pipeline/` is in `.gitignore` for that reason.
+- **Photos of the board.** Put a photo on a new page in Class notes. During an upcoming run, a vision model in Ollama on your own
+  computer reads it (`qwen3-vl:8b-instruct` if installed, else any vision model). Your photo and words are never changed.
+
+This copy of the sync is tested against a stand-in for Notion, not a live account. If something looks off, please open an issue.
 
 ## Background model router
 

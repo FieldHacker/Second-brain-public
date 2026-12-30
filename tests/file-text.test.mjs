@@ -118,9 +118,9 @@ test('PDF: a section per page, each line as printed; a page with no text says so
 test('plain text, web pages and old Office files', async () => {
   assert.equal((await fileText(file('readme.txt', '﻿Line one\r\nLine two'))).text, 'Line one\nLine two');
   assert.equal(htmlToText('<html><head><title>x</title></head><body><h1>Lab</h1><p>Step&nbsp;1 &amp; 2</p><script>bad()</script><table><tr><td>a</td><td>b</td></tr></table></body></html>'), 'Lab\nStep 1 & 2\na | b');
-  const old = await fileText(file('notes.doc', 'binary'));
+  const old = await fileText(file('grades.xls', 'binary'));
   assert.equal(old.kind, 'old');
-  assert.match(old.note, /old \.doc files can't be read/);
+  assert.match(old.note, /old \.xls files can't be read/);
   assert.equal(kindOf('photo.png'), null);
   assert.match((await fileText(file('broken.docx', 'not a zip'))).note, /couldn't be read/);
 });

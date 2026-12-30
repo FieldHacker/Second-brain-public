@@ -3,18 +3,20 @@
 // Each says which tests are coming for the unit and what to study for them, sums up what the unit has taught so far,
 // and lists the user's own notes matched to it (lectures, study packs, chats), his study guide for it, and what Canvas
 // holds for it. course-pages.mjs writes them with the course pages; upcoming.mjs has the local model sum them up.
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, openSync, readSync, closeSync } from 'node:fs';
+import { removeFile } from './save-file.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ymd, daysUntil, whenLabel } from './upcoming-core.mjs';
+import { plainMath, parseModelJson, FORMULA_STYLE } from './plain-math.mjs';
 
 export const UNIT_SOURCE = 'unit-page';
 export const GUIDE_SOURCE = 'unit-guide';
 export const UNITS_DIR = 'Units';
-// folders in a course that aren't units: Canvas's own, these pages, and the study guides
-const NOT_UNITS = /^(canvas|announcements|assignments|files|units|study guides)$/i;
+// folders in a course that aren't units: Canvas's own, these pages, the study guides, and My notes from Notion
+const NOT_UNITS = /^(canvas|announcements|assignments|files|units|study guides|notion notes)$/i;
 // pages the tools write about other notes; they aren't the user's notes
-const MADE = /(^|-)hub$|^(course-page|unit-page|unit-guide|upcoming|ai-summary|chatgpt-topics|claude-topics)$/i;
+const MADE = /(^|-)hub$|^(course-page|unit-page|unit-guide|unit-summary|question-bank|hw-solutions|test-pattern|upcoming|ai-summary|chatgpt-topics|claude-topics)$/i;
 const MIN_DIGEST = 400, DIGEST_MAX = 12_000, NUM_CTX = 8192;
 
 const hash = s => createHash('sha1').update(String(s)).digest('hex').slice(0, 16);
@@ -87,7 +89,7 @@ export function planCourse(vault, c, { canvasCourse = null, store = null, now = 
   const fromCanvas = modules.length > 0;
   const units = (fromCanvas ? modules : dirs(join(vault, c.rel)).filter(d => !NOT_UNITS.test(d))).map(name => ({
     name, title: unitTitle(name), dir: fromCanvas ? `${canvasRel}/${name}` : `${c.rel}/${name}`,
-    notes: [], pages: [], assignments: [], files: [], texts: {}, tests: [], due: [], guide: null, num: Number(NUM.exec(name)?.[1] ?? NaN),
+    notes: [], pages: [], assignments: [], files: [], texts: {}, tests: [], due: [], guide: null, solutions: [], num: Number(NUM.exec(name)?.[1] ?? NaN),
   }));
   for (const u of units) if (Number.isNaN(u.num)) u.num = null;
   if (fromCanvas) for (const u of units) for (const rel of walk(vault, u.dir)) {
@@ -102,6 +104,7 @@ export function planCourse(vault, c, { canvasCourse = null, store = null, now = 
     const n = readNote(vault, rel);
     if (!n) continue;
     const src = n.fm.source || '';
+    if (src === 'hw-solutions') { const u = units.find(x => x.name === n.fm.unit || squash(x.title) === squash(n.fm.unit)); if (u) u.solutions.push(n); continue; }
     if (src === GUIDE_SOURCE) { const u = units.find(x => x.name === n.fm.unit || squash(x.title) === squash(n.fm.unit)); if (u) u.guide = n; continue; }
     if (MADE.test(src) || /\bhub\b/.test(n.fm.tags || '')) continue;
     own.push(n);
@@ -154,9 +157,9 @@ export function planCourse(vault, c, { canvasCourse = null, store = null, now = 
   unmatched.sort((a, b) => b.when - a.when || a.title.localeCompare(b.title));
   for (const u of units) {
     u.notes.sort((a, b) => b.when - a.when || a.title.localeCompare(b.title));
-    const dated = [...u.notes.map(n => n.created), ...u.assignments.map(a => Date.parse(a.fm.due || '')).filter(Boolean)];
+    const dated = [...u.notes.map(n => n.created), ...u.assignments.map(a => timeOf(a.fm.due)).filter(Boolean)];
     u.start = dated.length ? Math.min(...dated) : null;
-    u.latest = Math.max(0, ...u.notes.map(n => n.when), ...u.assignments.map(a => Date.parse(a.fm.due || '') || 0).filter(t => t <= +now));
+    u.latest = Math.max(0, ...u.notes.map(n => n.when), ...u.assignments.map(a => timeOf(a.fm.due)).filter(t => t <= +now));
     for (const list of [u.tests, u.due]) list.sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')));
   }
   return { ...c, fromCanvas, units: orderUnits(units, positionsOf(canvasCourse)), unmatched, items: courseItems };
@@ -184,6 +187,7 @@ export function orderUnits(units, positions = new Map()) {
   return [...units.filter(u => !u.start && u.num === null).sort(byName), ...list];
 }
 
+const plain = s => plainMath(s).replace(/\s+/g, ' ').trim();   // formulas first: a tab can be what is left of \theta
 const kindOf = n => {
   const s = String(n.fm.source || '').toLowerCase();
   return s === 'study-pack' ? 'study pack' : s.startsWith('apple-notes') ? 'Apple Notes' : s.startsWith('chatgpt') ? 'ChatGPT' : s.startsWith('claude') ? 'Claude' : s.startsWith('text') ? 'texts' : '';
@@ -198,7 +202,7 @@ const itemLine = (i, now) => {
 // One unit's page. `summary` is the local model's { learned, focus } for it, when it has one.
 export function renderUnitPage(plan, u, k, summary, now = new Date()) {
   const coming = u.tests.filter(i => daysUntil(i.date, now) >= 0);
-  const learned = summary?.learned?.length ? summary.learned : fallbackLearned(u);
+  const learned = (summary?.learned?.length ? summary.learned : fallbackLearned(u)).map(plain), focus = (summary?.focus || []).map(plain);
   const counts = [u.notes.length && `${u.notes.length} note${u.notes.length === 1 ? '' : 's'}`, u.files.length && `${u.files.length} file${u.files.length === 1 ? '' : 's'}`,
     u.assignments.length && `${u.assignments.length} assignment${u.assignments.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
   const fm = ['---', `title: ${yaml(`${plan.course}: ${u.title}`)}`, `source: ${UNIT_SOURCE}`, `course: ${yaml(plan.course)}`, `unit: ${yaml(u.name)}`,
@@ -212,9 +216,11 @@ export function renderUnitPage(plan, u, k, summary, now = new Date()) {
     '', '## Tests', ''];
   if (!u.tests.length) L.push('No test on the calendar for this unit.');
   for (const i of u.tests) L.push(itemLine(i, now));
-  if (coming.length && summary?.focus?.length) L.push('', '### What to study', '', ...summary.focus.map(s => `- ${s}`));
+  if (coming.length && focus.length) L.push('', '### What to study', '', ...focus.map(s => `- ${s}`));
   const packs = u.notes.filter(n => n.fm.source === 'study-pack');
   if (coming.length && (packs.length || u.guide)) L.push('', `Study from: ${[u.guide && link(u.guide.rel, 'the study guide'), ...packs.map(n => link(n.rel, n.title))].filter(Boolean).join(' · ')}`);
+  if (u.solutions.length) L.push('', '## Homework solutions', '', 'Worked step by step and checked against the answer key, for when a problem goes wrong.', '',
+    ...u.solutions.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })).map(n => `- ${link(n.rel, n.title)}`));
   if (u.due.length) L.push('', '## Due', '', ...u.due.map(i => itemLine(i, now)));
   L.push('', "## What you've learned", '');
   if (!learned.length) L.push('Nothing to sum up yet. This fills in once there are notes or lecture recordings for the unit.');
@@ -225,7 +231,7 @@ export function renderUnitPage(plan, u, k, summary, now = new Date()) {
   for (const n of u.notes) L.push(`- ${link(n.rel, n.title)} · ${dayOf(n.created)}${kindOf(n) ? ` · ${kindOf(n)}` : ''}`);
   if (u.assignments.length || u.pages.length || u.files.length) {
     L.push('', '## From Canvas', '');
-    for (const a of u.assignments) L.push(`- ${link(a.rel, a.title)}${a.fm.due ? ` · due ${dayOf(Date.parse(a.fm.due))}` : ''}${a.fm.status ? ` · ${a.fm.status}` : ''}`);
+    for (const a of u.assignments) L.push(`- ${link(a.rel, a.title)}${a.fm.due ? ` · due ${dayOf(timeOf(a.fm.due))}` : ''}${a.fm.status ? ` · ${a.fm.status}` : ''}`);
     for (const p of u.pages) L.push(`- ${link(p.rel, p.title)}`);
     if (u.files.length) L.push(`- Files: ${u.files.slice(0, 40).map(f => (u.texts[f] ? link(u.texts[f], f) : f)).join(' · ')}${u.files.length > 40 ? ` · and ${u.files.length - 40} more` : ''}`);
   }
@@ -264,7 +270,7 @@ export function writeUnitPages(vault, plans, store, now = new Date()) {
     });
     for (const rel of walk(vault, `${plan.rel}/${UNITS_DIR}`)) {
       if (keep.has(rel) || !/\.md$/i.test(rel)) continue;
-      try { if (isOurs(readFileSync(join(vault, rel), 'utf8'))) { rmSync(join(vault, rel)); n++; } } catch {}
+      try { if (isOurs(readFileSync(join(vault, rel), 'utf8'))) { removeFile(join(vault, rel)); n++; } } catch {}
     }
   }
   return n;
@@ -285,7 +291,7 @@ export function unitDigest(vault, plan, u) {
     parts.push(`### ${n.title} (${kindOf(n) || 'note'}, ${dayOf(n.created)})\n${flat(body).slice(0, n.fm.source === 'study-pack' ? 2500 : 1500)}`);
   }
   for (const p of u.pages) parts.push(`### Canvas page: ${p.title}\n${flat(bodyOf(p.text)).slice(0, 800)}`);
-  if (u.assignments.length) parts.push(`### Canvas assignments\n${u.assignments.map(a => `- ${a.title}${a.fm.due ? ` (due ${dayOf(Date.parse(a.fm.due))})` : ''}`).join('\n')}`);
+  if (u.assignments.length) parts.push(`### Canvas assignments\n${u.assignments.map(a => `- ${a.title}${a.fm.due ? ` (due ${dayOf(timeOf(a.fm.due))})` : ''}`).join('\n')}`);
   if (u.files.length) parts.push(`### Teacher's files\n${u.files.join('; ')}`);
   if (u.tests.length) parts.push(`### Tests\n${u.tests.map(i => `- ${i.title} on ${i.date}`).join('\n')}`);
   return parts.join('\n\n').slice(0, DIGEST_MAX);
@@ -298,6 +304,7 @@ export function unitPrompt(plan, u, digest) {
     'each one clear sentence a student could study from, using only what the material shows;',
     'and "focus": up to 6 short points to study first for a test on this unit (what the teacher stressed or said would be on it,',
     'key terms, diagrams to know), or an empty list if the material says nothing about that.',
+    FORMULA_STYLE,
     '', '---', digest,
   ].join('\n');
 }
@@ -308,7 +315,7 @@ async function askModel({ ollama, model, fetchImpl, content }) {
   });
   if (!res.ok) throw new Error(`Ollama answered ${res.status}`);
   const data = await res.json();
-  try { return JSON.parse(data?.message?.content || '{}'); } catch { return {}; }
+  try { return parseModelJson(data?.message?.content || '{}'); } catch { return {}; }
 }
 
 // Sums up the units of this school year's courses whose material changed, the unit being taught now first, at most
@@ -329,7 +336,7 @@ export async function summarizeUnits(vault, plans, store, { ollama, model, now =
   const done = [];
   for (const t of todo.slice(0, max)) {
     const r = await askModel({ ollama, model, fetchImpl, content: unitPrompt(t.plan, t.u, t.digest) });
-    const learned = (r.learned || []).map(flat).filter(Boolean).slice(0, 10), focus = (r.focus || []).map(flat).filter(Boolean).slice(0, 8);
+    const learned = (r.learned || []).map(plain).filter(Boolean).slice(0, 10), focus = (r.focus || []).map(plain).filter(Boolean).slice(0, 8);
     store.units[t.key] = { hash: t.h, learned, focus, at: ymd(now), model };
     done.push(t.key);
     log(`unit summary: ${t.plan.course} · ${t.u.title}`);
