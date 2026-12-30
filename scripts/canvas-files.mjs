@@ -5,7 +5,8 @@
 // notes included), sheet or part. Which files can be read is file-text.mjs's KINDS (PDF, Office, OpenDocument, RTF,
 // text, web pages). upcoming.mjs runs this every 15 minutes.
 //
-// A file whose size and time haven't changed is skipped. A note someone edited (its import_hash no longer matches) is
+// A file whose size and time haven't changed is skipped, unless its note is from before its kind of file could be read
+// (an old .ppt, noted as "old"). A note someone edited (its import_hash no longer matches) is
 // kept as it is, a note this didn't write is never touched, and nothing is deleted.
 //
 //   import { writeCanvasFileNotes } from './canvas-files.mjs';
@@ -58,13 +59,13 @@ const frontOf = text => {
 // what a file's name says it is, in words a search would use
 const NAME_WORDS = [[/\bhw\b/i, 'homework'], [/\bws\b/i, 'worksheet'], [/\bfrq'?s?\b/i, 'free response questions'], [/\bmcq?\b/i, 'multiple choice'], [/\bch\.?\s?\d/i, 'chapter'], [/\bppt\b/i, 'slides']];
 const nameWords = name => NAME_WORDS.filter(([re, w]) => re.test(name) && !name.toLowerCase().includes(w)).map(([, w]) => w);
-const COUNT_WORD = { pdf: 'page', pptx: 'slide', odp: 'slide', xlsx: 'sheet', ods: 'sheet' };
+const COUNT_WORD = { pdf: 'page', pptx: 'slide', ppt: 'slide', odp: 'slide', xlsx: 'sheet', ods: 'sheet' };
 const yaml = s => JSON.stringify(String(s ?? ''));
 
 export function renderFileNote({ name, course, unit, size, modified, result }) {
   const kind = result.kind || kindOf(name) || 'file';
   const count = COUNT_WORD[kind] && result.total ? `${result.total} ${COUNT_WORD[kind]}${result.total === 1 ? '' : 's'}` : '';
-  const about = [LABELS[kind] || 'file', count, ...nameWords(name)].filter(Boolean).join(', ');
+  const about = [LABELS[kind] || 'file', count, ...nameWords(name).filter(w => !LABELS[kind]?.includes(w))].filter(Boolean).join(', ');
   const L = [
     '---', `title: ${yaml(name)}`, `source: ${SOURCE}`, 'type: file', `course: ${yaml(course)}`, `unit: ${yaml(unit)}`, `file: ${yaml(name)}`,
     `file_kind: ${kind}`, `file_size: ${size}`, `file_modified: ${modified}`, `pages: ${result.total || 0}`, `text_version: ${TEXT_VERSION}`,
@@ -97,7 +98,8 @@ export async function writeCanvasFileNotes(vault, { log = () => {}, budgetMs = 5
       const fm = frontOf(current);
       if (fm.source !== SOURCE) continue;   // someone else's note with that name
       if (fm.import_hash !== hashOf(current)) { r.kept++; continue; }   // edited by hand: kept
-      if (fm.file_size === String(st.size) && fm.file_modified === modified && fm.text_version === String(TEXT_VERSION)) { r.same++; continue; }
+      // file_kind differs when a reader for this kind of file was added since: read the file now, and leave the others alone
+      if (fm.file_size === String(st.size) && fm.file_modified === modified && fm.text_version === String(TEXT_VERSION) && fm.file_kind === kindOf(f.name)) { r.same++; continue; }
     }
     if (clock() - started > budgetMs) { r.left++; continue; }
     let result;

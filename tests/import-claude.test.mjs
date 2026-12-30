@@ -215,6 +215,9 @@ test('rerunning updates notes in place, keeps your edits and never deletes', () 
   const again = importClaudeExport({ input: exp, out });
   assert.deepEqual([again.created, again.updated, again.unchanged], [0, 0, 5]);
   const files = notesIn(out);
+  // dated from the export, not the clock: on the clock, a rerun a second later rewrote the note
+  const remembers = join(out, files.find(f => /remembers/.test(f)));
+  assert.match(readFileSync(remembers, 'utf8'), /^updated: 2026-10-01T/m);
   const logger = files.find(f => /Sensor logger/.test(f)), plan = files.find(f => /Glovebox/.test(f));
   mkdirSync(join(out, 'Builds'));
   renameSync(join(out, logger), join(out, 'Builds', logger.split('/').pop()));
@@ -230,6 +233,10 @@ test('rerunning updates notes in place, keeps your edits and never deletes', () 
   assert.equal(after.length, 5, 'chats missing from the new export keep their notes');
   assert.match(readFileSync(join(out, 'Builds', logger.split('/').pop()), 'utf8'), /^## Thanks, one more question$/m);
   assert.match(readFileSync(join(out, plan), 'utf8'), /use the blue gloves/);
+  // memory that really changed is written again
+  writeFileSync(join(exp, 'memories.json'), JSON.stringify([{ ...memories[0], conversations_memory: 'the user builds Atlas and Argon.' }]));
+  assert.equal(importClaudeExport({ input: exp, out }).updated, 1);
+  assert.match(readFileSync(remembers, 'utf8'), /Atlas and Argon/);
   // a dry run writes nothing
   const dry = importClaudeExport({ input: exp, out: join(dir, 'other'), dryRun: true });
   assert.equal(dry.created, 4);

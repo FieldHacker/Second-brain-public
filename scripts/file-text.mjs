@@ -8,11 +8,13 @@
 //   const t = await fileText('Unit 5 HW.pdf');
 //   // { kind: 'pdf', pages: [{ label: 'Page 1', text: '1. A wheel of radius…' }, …], total: 2, text: '…' }
 //
-// A file it can't read gives pages: [] and a note that says why (an old .doc, a scanned PDF with no text, a password).
-// Numbered lists in Word and OpenDocument keep their numbers, so "question 5" is still question 5 in the text.
+// A file it can't read gives pages: [] and a note that says why (an old .xls, a scanned PDF with no text, a password).
+// Numbered lists in Word and OpenDocument keep their numbers, so "question 5" is still question 5 in the text. Old
+// .doc and .ppt files (Office 97 to 2003) are read by old-office.mjs.
 import { readFileSync, statSync } from 'node:fs';
 import { extname, posix } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { pptPages, docLines, realKind } from './old-office.mjs';
 
 export const MAX_FILE_BYTES = 60 * 1048576, MAX_CHARS = 400_000, MAX_PAGES = 400, PART_CHARS = 4_000;
 const MAX_ENTRY_BYTES = 64 * 1048576;   // one part of a zip, unpacked (a guard against zip bombs)
@@ -21,14 +23,14 @@ export const KINDS = {
   '.pdf': 'pdf', '.docx': 'docx', '.docm': 'docx', '.pptx': 'pptx', '.pptm': 'pptx', '.ppsx': 'pptx', '.xlsx': 'xlsx', '.xlsm': 'xlsx',
   '.odt': 'odt', '.odp': 'odp', '.ods': 'ods', '.rtf': 'rtf',
   '.txt': 'text', '.csv': 'text', '.tsv': 'text', '.html': 'html', '.htm': 'html',
-  '.doc': 'old', '.ppt': 'old', '.xls': 'old',
+  '.doc': 'doc', '.ppt': 'ppt', '.xls': 'old',
 };
 export const LABELS = {
   pdf: 'PDF', docx: 'Word document', pptx: 'PowerPoint slides', xlsx: 'Excel spreadsheet',
   odt: 'OpenDocument text', odp: 'OpenDocument slides', ods: 'OpenDocument spreadsheet', rtf: 'Rich Text document',
-  text: 'text file', html: 'web page', old: 'old Office file',
+  text: 'text file', html: 'web page', doc: 'Word document', ppt: 'PowerPoint slides', old: 'old Office file',
 };
-const UNITS = { pdf: 'pages', pptx: 'slides', odp: 'slides', xlsx: 'sheets', ods: 'sheets' };
+const UNITS = { pdf: 'pages', pptx: 'slides', ppt: 'slides', odp: 'slides', xlsx: 'sheets', ods: 'sheets' };
 export const kindOf = name => KINDS[extname(String(name)).toLowerCase()] || null;
 
 // ---- XML ----
@@ -51,25 +53,34 @@ function* tokens(xml) {
 
 // ---- zip (Office and OpenDocument files) ----
 // The central directory at the end lists every part; only the parts `want` asks for are unpacked.
-export function unzip(buf, want = () => true) {
+export function unzip(buf, want = () => true, { binary = false, maxEntryBytes = MAX_ENTRY_BYTES, maxTotalBytes = Infinity } = {}) {
   const out = new Map();
+  let total = 0;
   let end = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { end = i; break; }
   if (end < 0) throw new Error("it isn't a zip archive");
-  const count = buf.readUInt16LE(end + 10);
-  let p = buf.readUInt32LE(end + 16);
+  let count = buf.readUInt16LE(end + 10), p = buf.readUInt32LE(end + 16);
+  // Some programs write every zip the way meant for huge ones (zip64): the real numbers stand in a second record before the end
+  const long = at => (at >= 0 && at + 8 <= buf.length ? Number(buf.readBigUInt64LE(at)) : NaN);
+  if ((p === 0xffffffff || count === 0xffff) && end >= 20 && buf.readUInt32LE(end - 20) === 0x07064b50) { const big = long(end - 12); if (big + 56 <= buf.length && buf.readUInt32LE(big) === 0x06064b50) { count = long(big + 32); p = long(big + 48); } }
   for (let k = 0; k < count && p + 46 <= buf.length; k++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(p + 10), size = buf.readUInt32LE(p + 20), full = buf.readUInt32LE(p + 24);
-    const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commentLen = buf.readUInt16LE(p + 32), local = buf.readUInt32LE(p + 42);
+    const method = buf.readUInt16LE(p + 10); let size = buf.readUInt32LE(p + 20), full = buf.readUInt32LE(p + 24), local = buf.readUInt32LE(p + 42);
+    const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commentLen = buf.readUInt16LE(p + 32);
+    for (let x = p + 46 + nameLen, stop = Math.min(x + extraLen, buf.length); x + 4 <= stop; x += 4 + buf.readUInt16LE(x + 2)) {
+      if (buf.readUInt16LE(x) !== 1) continue;
+      let at = x + 4; const next = v => { if (v !== 0xffffffff) return v; at += 8; return long(at - 8); };
+      full = next(full); size = next(size); local = next(local); break;
+    }
     const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extraLen + commentLen;
-    if (!want(name) || full > MAX_ENTRY_BYTES || local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) continue;
+    const limit = Math.min(maxEntryBytes, maxTotalBytes - total);
+    if (!want(name) || limit <= 0 || !(full <= limit) || !(local + 30 <= buf.length) || buf.readUInt32LE(local) !== 0x04034b50) continue;
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const raw = buf.subarray(start, start + size);
     try {
-      if (method === 0) out.set(name, raw.toString('utf8'));
-      else if (method === 8) out.set(name, inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES }).toString('utf8'));
+      const data = method === 0 ? raw : method === 8 ? inflateRawSync(raw, { maxOutputLength: limit }) : null;
+      if (data && data.length <= limit) { out.set(name, binary ? data : data.toString('utf8')); total += data.length; }
     } catch { /* a damaged part is left out */ }
   }
   return out;
@@ -620,6 +631,11 @@ export async function fileText(path, { kind = kindOf(path) } = {}) {
   try { size = statSync(path).size; } catch (e) { return { ...base, note: `the file couldn't be opened (${e.code || e.message})` }; }
   if (size > MAX_FILE_BYTES) return { ...base, note: `the file is too big to read (${Math.round(size / 1048576)} MB)` };
   const buf = readFileSync(path);
+  if (kind === 'doc' || kind === 'ppt') {
+    // something newer saved under the old name is read as what it is; the kind stays the name's, so callers can compare it
+    const real = realKind(buf, kind);
+    if (real !== kind) return { ...await fileText(path, { kind: real }), kind };
+  }
   let pages = [], total = 0;
   try {
     if (kind === 'pdf') ({ pages, total } = await pdfPages(buf));
@@ -627,6 +643,8 @@ export async function fileText(path, { kind = kindOf(path) } = {}) {
       const p = unzip(buf, n => /^word\/(document|numbering|styles)\.xml$/.test(n));
       pages = asParts(wordLines(p.get('word/document.xml'), wordNumbering(p.get('word/numbering.xml'), p.get('word/styles.xml'))).join('\n'));
     } else if (kind === 'pptx') pages = pptxPages(unzip(buf, n => /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|slides\/|notesSlides\/)/.test(n)));
+    else if (kind === 'ppt') pages = pptPages(buf);
+    else if (kind === 'doc') pages = asParts(docLines(buf).join('\n'));
     else if (kind === 'xlsx') pages = xlsxPages(unzip(buf, n => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/)/.test(n)));
     else if (kind === 'odt' || kind === 'odp' || kind === 'ods') pages = odfPages(buf, kind);
     else if (kind === 'rtf') pages = asParts(rtfText(buf.toString('latin1')));

@@ -62,7 +62,7 @@ function parseJson(source, name) {
   try { return JSON.parse(text.replace(/^﻿/, '')); } catch (e) { throw new Error(`${name} in ${source.label} isn't valid JSON (${e.message})`); }
 }
 
-const when = v => { const t = Date.parse(v); return Number.isFinite(t) ? t : 0; };
+const when = v => { const t = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(t) ? t : 0; };
 export const isoOf = v => { const t = when(v); return t ? new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z') : null; };
 
 // { conversations, projects, memory: { text, projects: {id: text} } | null, malformed }
@@ -519,7 +519,15 @@ function importInto({ out, topics = {}, owner = 'Me', dryRun = false, related = 
     const newest = sorted.reduce((t, c) => Math.max(t, when(c.updated_at)), 0);
     const path = place('claude_memory:account', topics.memory || DEFAULT_FOLDER, 'What Claude remembers', 'memory');
     stats.memory = true;
-    write(path, withHash(renderMemory(data.memory.text, { updated: newest ? isoOf(newest) : undefined })));
+    const render = updated => withHash(renderMemory(data.memory.text, { updated }));
+    let note = render(newest ? isoOf(newest) : undefined);
+    // the same memory in a newer export isn't a change: the note keeps the date it was first seen
+    if (existing.has(path)) {
+      const current = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n');
+      const same = render(current.match(/^updated: (\S+)$/m)?.[1]);
+      if (hashOf(same) === hashOf(current)) note = same;
+    }
+    write(path, note);
   }
   return stats;
 }

@@ -24,14 +24,14 @@ test('upcoming items are cleaned: known kinds, real days, web links only', () =>
 
 test('Today groups open items like the Upcoming note and words the days', () => {
   const items = upcomingItems([
-    { title: 'Missed quiz', date: day(-2), kind: 'test' }, { title: 'Ancient', date: day(-10) },
+    { title: 'Missed lab', date: day(-2), kind: 'due' }, { title: 'Ancient', date: day(-10) }, { title: 'Quiz already taken', date: day(-1), kind: 'test' },
     { title: 'Essay', date: day(0), kind: 'due', time: '23:59' }, { title: 'Anatomy test', date: day(1), kind: 'test', time: '08:00' },
     { title: 'Read ch. 5', date: day(4) }, { title: 'Project', date: day(10), kind: 'due' }, { title: 'Done thing', date: day(1), done: true },
     { title: 'Way later', date: day(30) },
   ]);
   const groups = todayGroups(items, now);
   assert.deepEqual(groups.map(g => [g.key, g.items.map(i => i.title)]), [
-    ['overdue', ['Missed quiz']], ['today', ['Essay']], ['tomorrow', ['Anatomy test']], ['week', ['Read ch. 5']], ['later', ['Project']]]);
+    ['overdue', ['Missed lab']], ['today', ['Essay']], ['tomorrow', ['Anatomy test']], ['week', ['Read ch. 5']], ['later', ['Project']]]);
   assert.equal(whenText(day(0), '23:59', now), 'Today at 11:59 PM');
   assert.equal(whenText(day(1), '08:00', now), 'Tomorrow at 8 AM');
   assert.equal(whenText(day(-2), '', now), '2 days ago');
@@ -76,7 +76,7 @@ test('a card per course, with its unit pages in order, study guides, notes, new 
       gist: 'Neurons fire.', test: `${day(2)} Nervous quiz`, latest: day(-1), counts: '3 notes' } }),
     node(`${A}/Units/Chap 7.md`, { title: 'Anatomy: Chap 7', meta: { source: 'unit-page', unit: 'Chap 7', order: 1, latest: day(-40) } }),
     node(`${A}/Study guides/Nervous - Study guide.md`, { meta: { source: 'unit-guide', unit: 'Nervous System 1 & 2 Copy' } }),
-    node('School/Math/2026-27/AP Calc BC Honors/AP Calc BC Honors.md', { meta: { source: 'course-page' } }),
+    node('School/Math/2026-27/AP Calc BC/AP Calc BC.md', { meta: { source: 'course-page' } }),
     node('School/Math/2025-26/AP Calc AB/AP Calc AB.md', { meta: { source: 'course-page' } }),
     node('School/Math/2025-26/AP Calc AB/Limits.md'),
     node('School/Courses.md', { meta: { source: 'course-page' } }),
@@ -87,12 +87,12 @@ test('a card per course, with its unit pages in order, study guides, notes, new 
     { title: 'Lab report', date: day(5), kind: 'due', course: 'Anatomy' },
     { title: 'Old lab', date: day(-1), kind: 'due', course: 'Anatomy' },
     { title: 'Done', date: day(1), kind: 'due', course: 'Anatomy', done: true },
-    { title: 'Problem set', date: day(9), kind: 'due', course: 'AP Calc BC Honors' },
+    { title: 'Problem set', date: day(9), kind: 'due', course: 'AP Calc BC' },
   ]);
   const cards = courseCards(nodes, items, now);
   assert.deepEqual(cards.map(c => [c.name, c.subject, c.year, c.i, c.notes, c.units.length, c.fresh, c.next?.title || null, c.soon]), [
     ['Anatomy', 'Science', '2026-27', 0, 2, 2, 1, 'Unit 4 test', 2],
-    ['AP Calc BC Honors', 'Math', '2026-27', 7, 0, 0, 0, 'Problem set', 0],
+    ['AP Calc BC', 'Math', '2026-27', 7, 0, 0, 0, 'Problem set', 0],
     ['AP Calc AB', 'Math', '2025-26', 8, 1, 0, 0, null, 0]]);
   const anat = cards[0];
   assert.deepEqual(anat.units.map(u => [u.title, u.order, u.guide, u.test?.title || null]), [['Chap 7', 1, null, null], ['Nervous System 1 & 2', 2, 6, 'Nervous quiz']]);
@@ -102,7 +102,7 @@ test('a card per course, with its unit pages in order, study guides, notes, new 
   assert.equal(currentSchoolYear(new Date(2027, 3, 1)), '2026-27');
   const years = courseYears(cards, now);
   assert.deepEqual(years.map(y => [y.year, y.current, y.cards.map(c => c.name)]), [
-    ['2026-27', true, ['AP Calc BC Honors', 'Anatomy']], ['2025-26', false, ['AP Calc AB']]]);
+    ['2026-27', true, ['AP Calc BC', 'Anatomy']], ['2025-26', false, ['AP Calc AB']]]);
   assert.deepEqual(courseCards([node('Ideas/x.md')], items, now), []);
 });
 

@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { cpus } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
+import { fillMeaning, hasMeaningModel, meaningFile } from './meaning.mjs';
 
 const TEXT_MAX = 2000;   // characters of each passage that are embedded: its question and the start of the answer
 const MIN_TEXT = 120;    // shorter passages ("ok do that") say too little to match on
@@ -213,6 +214,10 @@ async function main(argv) {
     const result = await embedIndex({ index, model: opts.model || 'nomic-embed-text', base: (opts.ollama || 'http://127.0.0.1:11434').replace(/\/$/, ''), cachePath: opts.cache && resolve(opts.cache), allowPull: !!opts.pull });
     writeFileSync(resolve(opts.out), JSON.stringify(result));
     console.log(`${Object.keys(result.passages).length} passages and ${Object.keys(result.notes).length} notes have close matches elsewhere (${((Date.now() - t) / 1000).toFixed(1)} s) -> ${opts.out}`);
+    // the vectors search by meaning needs, a minute's worth at a time (scripts/meaning.mjs); only where its model was set up
+    const base = (opts.ollama || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    try { if (await hasMeaningModel({ base })) { const m = await fillMeaning({ index, file: meaningFile(opts.out), base }); if (m.made) console.log(`Search by meaning: ${m.made} passages read, ${m.left} left.`); } }
+    catch (e) { console.log(`Search by meaning: ${e.message}`); }
     return 0;
   } catch (e) {
     console.error(`Error: ${e.cause?.code === 'ECONNREFUSED' ? 'Ollama isn\'t running. Start it, then run this again.' : e.message}`);

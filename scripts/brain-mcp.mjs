@@ -29,7 +29,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Brain, MAX_RESULTS, READ_MAX } from './brain-core.mjs';
 import { readFileSync as readText } from 'node:fs';
-import { loadStore, saveStore, mergeItems, listUpcoming, recentAnnouncements, cleanItem, normTitle, applyTicks, ymd, KINDS } from './upcoming-core.mjs';
+import { loadStore, changing, saveStore, mergeItems, listUpcoming, recentAnnouncements, cleanItem, markItemDone, applyTicks, ymd, KINDS } from './upcoming-core.mjs';
 import { createDelegation, DELEGATE_NOTE, TARGETS } from './delegate.mjs';
 import { shareNotes } from './share.mjs';
 import { createBoard, BOARD_TOOLS, BOARD_NOTE } from './board.mjs';
@@ -242,6 +242,7 @@ export function toolList({ arms = '', inbox = false, handoffs = false, upcoming 
         id: { type: 'string', description: 'The id from upcoming.' },
         title: { type: 'string', description: 'Or its title, if you have no id.' },
         undo: { type: 'boolean', description: 'Mark it not done again.' },
+        done: { type: 'boolean', description: 'Not needed: false is the same as undo.' },
       },
       additionalProperties: false,
     },
@@ -268,13 +269,13 @@ export function upcomingTools(path, now = () => new Date(), notePath = null) {
     return store;
   };
   return {
-    list: ({ days = 7, include_done = false } = {}) => {
+    list: ({ days = 7, include_done = false } = {}) => changing(path, () => {
       const t = now();
       const store = load();
       return { ok: true, today: `${t.toLocaleDateString('en-US', { weekday: 'long' })} ${ymd(t)}`, items: listUpcoming(store, { days, include_done, now: t }),
         announcements: recentAnnouncements(store, t) };
-    },
-    add: (a, via = '') => {
+    }),
+    add: (a, via = '') => changing(path, () => {
       const t = now(), it = cleanItem({ ...a, source: 'added by an assistant', via: via || 'assistant' }, t);
       if (!it) return { ok: false, error: 'add_reminder needs a title and a date as YYYY-MM-DD.' };
       if (it.date < ymd(new Date(+t - 864e5))) return { ok: false, error: `${it.date} is already past; today is ${ymd(t)}.` };
@@ -282,18 +283,14 @@ export function upcomingTools(path, now = () => new Date(), notePath = null) {
       const isNew = mergeItems(store, [it], t) > 0;
       saveStore(path, store);
       return { ok: true, saved: it.title, date: it.date, already_there: !isNew };
-    },
-    done: ({ id = '', title = '', undo = false } = {}) => {
+    }),
+    done: ({ id = '', title = '', undo = false } = {}) => changing(path, () => {
       const store = load(), t = now();
-      const want = normTitle(title);
-      const matches = store.items.filter(i => (id && i.id === id) || (!id && want && normTitle(i.title).includes(want)));
-      if (!matches.length) return { ok: false, error: 'Nothing on the list matches that. Call upcoming for the ids.' };
-      if (matches.length > 1 && !id) return { ok: false, error: `That matches ${matches.length} items; give the id.`, matches: matches.map(i => ({ id: i.id, title: i.title, date: i.date })) };
-      const it = matches[0];
-      it.done = !undo; if (undo) delete it.done_at; else it.done_at = t.toISOString();
+      const result = markItemDone(store, { id, title, undo }, t);
+      if (!result.ok) return result;
       saveStore(path, store);
-      return { ok: true, title: it.title, done: it.done };
-    },
+      return { ok: true, title: result.title, done: result.done };
+    }),
   };
 }
 
@@ -345,7 +342,7 @@ export function createServer({ brain, armsLabel = '', client = '', log = () => {
     else {
       const a = params.arguments || {};
       try {
-        if (tool.name === 'search_brain') result = brain.search(a);
+        if (tool.name === 'search_brain') result = brain.searchMeaning(a);
         else if (tool.name === 'read_note') result = a.path || a.title ? brain.read({ ...a, section: a.section ?? a.heading }) : { ok: false, error: 'Give the path of a note (from search_brain) or its exact title.' };
         else if (tool.name === 'related_notes') result = a.path || a.title ? brain.related(a) : { ok: false, error: 'Give the path of a note (from search_brain) or its exact title.' };
         else if (tool.name === 'recent_notes') result = brain.recent(a);
@@ -356,7 +353,7 @@ export function createServer({ brain, armsLabel = '', client = '', log = () => {
         else if (tool.name === 'save_handoff') result = brain.saveHandoff({ ...a, via: client || via });
         else if (tool.name === 'upcoming') result = up.list(a);
         else if (tool.name === 'add_reminder') result = up.add(a, client || via);
-        else if (tool.name === 'mark_done') result = up.done(a);
+        else if (tool.name === 'mark_done') result = up.done({ ...a, undo: a.undo ?? a.done === false });
         else if (tool.name === 'task_board') result = bd.list(a);
         else if (tool.name === 'post_task') result = bd.post(a, client || via);
         else if (tool.name === 'update_task') result = bd.update(a, client || via);

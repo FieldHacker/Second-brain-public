@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canvasFiles, writeCanvasFileNotes, hashOf } from '../scripts/canvas-files.mjs';
-import { Brain, queryTerms } from '../scripts/brain-core.mjs';
+import { Brain, queryTerms, numberedNames } from '../scripts/brain-core.mjs';
 import { run } from '../scripts/upcoming.mjs';
 import { writeCoursePages } from '../scripts/course-pages.mjs';
 import { pdf, pptx, docx, odt, odp } from './file-fixtures.mjs';
@@ -154,4 +154,32 @@ test('a unit page lists a file once, linked to its text, and never as a Canvas p
   const page = readFileSync(join(v, 'School/Science/2026-27/Physics/Units/Unit 5.md'), 'utf8');
   assert.match(page, /- Files: \[\[School\/Science\/2026-27\/Physics\/Canvas\/Unit 5\/Files\/Rotation slides\.pptx\|Rotation slides\.pptx\]\] · \[\[[^\]]*Unit 5 HW\.pdf\|Unit 5 HW\.pdf\]\]/);
   assert.doesNotMatch(page, /^- \[\[[^\]]*\.pdf\|/m);
+});
+
+test('search: a lone number after any word puts the note named for it first', () => {
+  const hit = (q, name) => numberedNames(q).some(re => re.test(name));
+  assert.ok(hit('nervous system 3', 'nervous system 3 & 4') && hit('nervous system 4 guide', 'nervous system 3 & 4') && hit('nervous systems 4', 'nervous system 3, 4 and 5'));
+  assert.ok(!hit('nervous system 3', 'nervous system 1 & 2') && !hit('nervous system 3', 'nervous system 30') && !hit('nervous system 3', 'nervous ecosystem 3'));
+  assert.deepEqual([numberedNames('unit 5'), numberedNames('a 6'), numberedNames('sat 1400')], [[], [], []], 'unit 5 is one search word already');
+  const dir = mkdtempSync(join(tmpdir(), 'names-')), v = join(dir, 'v'), index = join(dir, 'index.json');
+  mkdirSync(join(v, 'School'), { recursive: true });
+  const body = 'The nervous system carries signals. The nervous system has a brain.\n';
+  writeFileSync(join(v, 'School', 'Nervous System 1 & 2 study guide.md'), `# Nervous System 1 & 2 study guide\n\n${body.repeat(2)}`);
+  writeFileSync(join(v, 'School', 'Nervous System 3 & 4 study guide.md'), `# Nervous System 3 & 4 study guide\n\n${body}${'Other words about hearing and sight. '.repeat(20)}`);
+  execFileSync(process.execPath, [join(root, 'scripts/build-brain.mjs'), v, '--out', join(dir, 'page.html'), '--index', index, '--owner', 'Test'], { encoding: 'utf8' });
+  const brain = new Brain({ index, notes: v, arms: 'School' }), top = query => brain.search({ query }).results[0].note;
+  assert.match(top('nervous system 1'), /1 & 2/);
+  assert.match(top('nervous system 3'), /3 & 4/);
+  assert.match(top('nervous system 4 study guide'), /3 & 4/);
+});
+
+test('the connector gives the day it was here: an evening note is not dated the next day', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'days-')), index = join(dir, 'index.json');
+  const at = Date.parse('2026-12-25T02:30:00Z');   // Dec 24, 9:30 PM in New York
+  writeFileSync(index, JSON.stringify({ app: 'second-brain-index', version: 1, notes: [{ title: 'Evening chat', path: 'School/Evening chat.md', folder: 'School', created: at, updated: at }], passages: [{ note: 0, heading: '', text: 'torque', section: 0 }] }));
+  const code = `import { Brain } from ${JSON.stringify(new URL('../scripts/brain-core.mjs', import.meta.url).href)};
+    const b = new Brain({ index: process.argv[1], arms: 'School' }), days = o => b.search({ query: 'torque', ...o }).results.map(r => r.last_changed);
+    console.log(JSON.stringify([days({}), days({ after: '2026-12-24', before: '2026-12-24' }), days({ after: '2026-12-25' }), days({ before: '2026-12-23' })]));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', code, index], { encoding: 'utf8', env: { ...process.env, TZ: 'America/New_York' } });
+  assert.deepEqual(JSON.parse(out), [['2026-12-24'], ['2026-12-24'], [], []]);
 });

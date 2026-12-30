@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = f => readFileSync(`${root}/src/${f}`, 'utf8');
 
-export const MODULES = ['graph.js', 'groups.js', 'layout.js', 'math.js', 'shaders.js', 'renderer.js', 'universe.js', 'ask.js', 'tabs.js', 'diagram.js', 'study.js', 'app.js'];
+export const MODULES = ['graph.js', 'groups.js', 'layout.js', 'math.js', 'shaders.js', 'renderer.js', 'universe.js', 'ask.js', 'tabs.js', 'diagram.js', 'explore.js', 'study.js', 'app.js'];
 
 export function inlineModules() {
   const body = MODULES.map(file => `// ---- ${file} ----\n` + read(file)

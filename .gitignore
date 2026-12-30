@@ -3,3 +3,4 @@ dist/
 my-brain.html
 *.log
 last-notes-folder.txt
+.pipeline/

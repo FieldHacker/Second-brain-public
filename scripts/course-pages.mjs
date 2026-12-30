@@ -37,7 +37,8 @@ function notesIn(vault, rel, { skipCanvas = false } = {}) {
       try { st = statSync(join(vault, er)); text = readFileSync(join(vault, er), 'utf8').slice(0, 1500); } catch { continue; }
       const fm = fmOf(text);
       if (fm.source === PAGE_SOURCE || fm.source === UNIT_SOURCE) continue;
-      const when = Date.parse(fm.updated || fm.created || '') || st.mtimeMs;
+      const day = String(fm.updated || fm.created || '');   // a bare day is that day here, not midnight in London (the evening before)
+      const when = Date.parse(/^\d{4}-\d\d-\d\d$/.test(day) ? `${day}T12:00:00` : day) || st.mtimeMs;
       out.push({ rel: er, title: fm.title || e.name.replace(/\.md$/i, ''), when });
     }
   };
@@ -89,7 +90,7 @@ export function renderCoursePage(vault, c, store, now = new Date(), plan = null)
     }
     return L.join('\n') + '\n';
   }
-  const units = dirs(join(vault, c.rel)).filter(d => !/^(Canvas|Units|Study guides)$/i.test(d));
+  const units = dirs(join(vault, c.rel)).filter(d => !/^(Canvas|Units|Study guides|Notion notes)$/i.test(d));
   if (units.length) L.push('', '## Units');
   for (const u of units) {
     const notes = notesIn(vault, `${c.rel}/${u}`).sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
