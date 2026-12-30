@@ -2,7 +2,7 @@
 
 **Your notes as a galaxy you can fly through.** Point it at a folder of Markdown notes (Obsidian works) and get one offline HTML file.
 
-![A spiral galaxy made from the 53 sample notes, with one arm per folder](docs/galaxy.gif)
+![Flying from a spiral galaxy of the 53 sample notes, past the black hole, into one note with its sections orbiting it](docs/galaxy.webp)
 
 ```
 git clone https://github.com/FieldHacker/Second-brain-public
