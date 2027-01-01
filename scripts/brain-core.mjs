@@ -19,11 +19,13 @@
 import { readFileSync, statSync, lstatSync, existsSync, mkdirSync, writeFileSync, openSync, closeSync, readdirSync, renameSync, copyFileSync, unlinkSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep, posix, basename, dirname, extname } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import * as files from './save-file.mjs';
 import MarkdownIt from 'markdown-it';
 import { ymd } from './upcoming-core.mjs';
 import { noteRanker, noteRankerInSlices, numberedNames, queryTerms, rankMarks } from '../src/note-rank.js';
 import { Meaning, meaningFile } from './meaning.mjs';
 import { MAX_IMAGE_BYTES, detectImageType, sanitizeAttachedSvg } from './image-attach.mjs';
+import { inTurn } from './save-file.mjs';
 
 export const MAX_RESULTS = 8, PER_NOTE = 2, SNIPPET = 600;
 export const READ_DEFAULT = 12_000, READ_MAX = 50_000, NOTE_MAX = 20_000, LIST_MAX = 50;
@@ -51,12 +53,31 @@ const SECRETS = [
 const LONG_TOKEN = /[A-Za-z0-9+/=_-]{32,}/g;
 export const SECRET_TERMS = ['password', 'passcode', 'api key', 'api_key', 'access token', 'refresh token', 'secret key', 'credit card', 'bank account', 'social security'];
 
+// The ids of Claude's own sessions, messages, projects and scheduled tasks are long but open nothing by themselves, and the
+// assistants write them into handoffs every day ("tell session_… when it is in").
+const OUR_ID = /^(?:session|cmsg|chan|trig)_[A-Za-z0-9]+$/;
+const looksLikeKey = t => !((t.match(/\//g) || []).length > 1 || !/\d/.test(t) || !/[A-Za-z]/.test(t) || OUR_ID.test(t));
+
 export function redact(text) {
   let out = String(text ?? '');
   for (const re of SECRETS) out = out.replace(re, '[hidden]');
-  return out.replace(LONG_TOKEN, t => ((t.match(/\//g) || []).length > 1 || !/\d/.test(t) || !/[A-Za-z]/.test(t) ? t : '[hidden]'));
+  return out.replace(LONG_TOKEN, t => (looksLikeKey(t) ? '[hidden]' : t));
 }
-export const holdsSecret = text => SECRET_TERMS.some(t => String(text).toLowerCase().includes(t)) || redact(text) !== String(text);
+
+// What in a text counts as a secret, in words that never repeat it (at most its first four characters), or '' for nothing.
+const SECRET_KINDS = [...Array(6).fill('something that looks like a key or token'), 'a password, PIN or key written out with its value',
+  'a long number, like a card or account number', 'a number shaped like a social security number'];
+export function whySecret(text) {
+  const t = String(text ?? ''), term = SECRET_TERMS.find(w => t.toLowerCase().includes(w));
+  if (term) return `the word "${term}"`;
+  const hit = SECRETS.findIndex(re => { re.lastIndex = 0; const found = re.test(t); re.lastIndex = 0; return found; });
+  if (hit >= 0) return SECRET_KINDS[hit];
+  const long = (t.match(LONG_TOKEN) || []).find(looksLikeKey);
+  return long ? `something that looks like a key or token (it starts "${long.slice(0, 4)}", ${long.length} characters)` : '';
+}
+export const holdsSecret = text => Boolean(whySecret(text));
+// The refusal says what set it off, so that one more try is enough.
+export const secretRefusal = text => `The Second Brain will not save passwords, keys or other secrets. What set it off: ${whySecret(text)}. If that is not a secret, say it another way, or shorten an id to its first 8 characters.`;
 
 // "Builds, School" -> {'builds', 'school'}; "*" -> {'*'}; empty -> nothing shared
 export function parseArms(raw) {
@@ -163,7 +184,7 @@ export class Brain {
       const r = relative(this.notesRoot, this.inbox);
       if (r === '' || (!r.startsWith('..') && !isAbsolute(r))) throw new Error('the inbox must be outside the notes folder, so a proposal only joins your notes once you accept it');
     }
-    this._key = null; this._similarKey = null; this._links = null;
+    this._key = null; this._similarKey = null; this._links = null; this._linksIn = new Map();
   }
 
   // ---- loading (again whenever the file changes, so an update's new index is picked up) ----
@@ -171,6 +192,7 @@ export class Brain {
   indexChanged() {
     try { const st = statSync(this.indexPath); return `${st.mtimeMs}:${st.size}` !== this._key; } catch { return false; }
   }
+  loaded() { return Boolean(this._key); }
 
   load() {
     let st;
@@ -187,6 +209,7 @@ export class Brain {
     if (this._preloading || !this.indexChanged()) return false;
     const st = statSync(this.indexPath), key = this._preloading = `${st.mtimeMs}:${st.size}`;
     try {
+      if (this._key) await new Promise(r => setImmediate(r));   // the call that noticed it is answered first
       const data = this._read(), ranker = await noteRankerInSlices(this._rankable(data));
       this._take(data, key, ranker);
       this.meaning?.line(this.notes, this.passages);
@@ -385,31 +408,54 @@ export class Brain {
   }
 
   // ---- related notes: links both ways, and by meaning ----
+  // The other names and the links written in note i, kept until its file changes: reading them all takes seconds, and every sync asks anew.
+  linksIn(i) {
+    const path = String(this.notes[i].path || '');
+    let key = null;
+    try { const st = this.notesRoot && lstatSync(resolve(this.notesRoot, ...path.split('/'))); if (st) key = `${st.mtimeMs}:${st.size}`; } catch { /* gone, so it has none */ }
+    const known = this._linksIn.get(path);
+    if (known && known.key === key) return known;
+    const f = this.markdownOf(i), found = { names: [], wiki: [], files: [] };
+    const al = f?.front.match(/^aliases?:[ \t]*(.*)((?:\n[ \t]*-.*)*)/mi);
+    if (al) found.names = (al[1].trim() ? al[1].replace(/^\s*\[|\]\s*$/g, '').split(/,\s*/) : al[2].split('\n').map(l => l.replace(/^\s*-\s*/, ''))).map(a => a.replace(/^["']|["']$/g, ''));
+    if (f) outsideCode(f.body, line => {
+      for (const m of line.matchAll(/(?<!!)\[\[([^\]|#]+?)(?:#[^\]|]*?)?(?:\\?\|[^\]]*)?\]\]/g)) found.wiki.push(m[1]);
+      for (const m of line.matchAll(/\]\(([^)\s]+\.(?:md|markdown))(?:#[^)]*)?\)/gi)) found.files.push(m[1]);
+      return line;
+    });
+    // copied, or each short name would hold on to the whole note it was cut from; a file that is busy right now is read again next time
+    const kept = { key, ...JSON.parse(JSON.stringify(found)) };
+    if (f || key === null) this._linksIn.set(path, kept);
+    return kept;
+  }
+  // reads the notes' links in slices, so a server goes on answering; links() then has little left to do
+  async readLinks() {
+    if (this._links || !this.notesRoot || !this.notes) return;
+    const notes = this.notes;
+    for (let i = 0, t = performance.now(); i < notes.length && notes === this.notes; i++) {
+      this.linksIn(i);
+      if (performance.now() - t > 15) { await new Promise(r => setImmediate(r)); t = performance.now(); }
+    }
+  }
   links() {
     if (this._links) return this._links;
     const keyed = new Map();
     const add = (k, i) => { k = String(k).trim().toLowerCase(); if (k && !keyed.has(k)) keyed.set(k, i); };
-    const files = this.notes.map((n, i) => this.markdownOf(i));
+    const written = this.notes.map((n, i) => this.linksIn(i));
     this.notes.forEach((n, i) => {
       const stem = String(n.path).replace(/\.(md|markdown)$/i, '');
       add(stem, i); add(stem.split('/').pop(), i); add(n.title, i);
-      const front = files[i]?.front || '';
-      const al = front.match(/^aliases?:[ \t]*(.*)((?:\n[ \t]*-.*)*)/mi);
-      if (al) (al[1].trim() ? al[1].replace(/^\s*\[|\]\s*$/g, '').split(/,\s*/) : al[2].split('\n').map(l => l.replace(/^\s*-\s*/, ''))).forEach(a => add(a.replace(/^["']|["']$/g, ''), i));
+      written[i].names.forEach(a => add(a, i));
     });
     const out = this.notes.map(() => new Set()), back = this.notes.map(() => new Set());
-    files.forEach((f, i) => {
-      if (!f) return;
-      outsideCode(f.body, line => {
-        for (const m of line.matchAll(/(?<!!)\[\[([^\]|#]+?)(?:#[^\]|]*?)?(?:\\?\|[^\]]*)?\]\]/g)) { const j = keyed.get(m[1].trim().toLowerCase()); if (j !== undefined && j !== i) out[i].add(j); }
-        for (const m of line.matchAll(/\]\(([^)\s]+\.(?:md|markdown))(?:#[^)]*)?\)/gi)) {
-          let target;
-          try { target = posix.normalize(posix.join(posix.dirname(this.notes[i].path), decodeURIComponent(m[1]))).replace(/\.(md|markdown)$/i, ''); } catch { continue; }
-          const j = keyed.get(target.toLowerCase()) ?? keyed.get(m[1].replace(/%20/g, ' ').replace(/^\//, '').replace(/\.(md|markdown)$/i, '').toLowerCase());
-          if (j !== undefined && j !== i) out[i].add(j);
-        }
-        return line;
-      });
+    written.forEach(({ wiki, files }, i) => {
+      for (const name of wiki) { const j = keyed.get(name.trim().toLowerCase()); if (j !== undefined && j !== i) out[i].add(j); }
+      for (const file of files) {
+        let target;
+        try { target = posix.normalize(posix.join(posix.dirname(this.notes[i].path), decodeURIComponent(file))).replace(/\.(md|markdown)$/i, ''); } catch { continue; }
+        const j = keyed.get(target.toLowerCase()) ?? keyed.get(file.replace(/%20/g, ' ').replace(/^\//, '').replace(/\.(md|markdown)$/i, '').toLowerCase());
+        if (j !== undefined && j !== i) out[i].add(j);
+      }
     });
     out.forEach((s, i) => s.forEach(j => back[j].add(i)));
     return (this._links = { out, back });
@@ -462,7 +508,7 @@ export class Brain {
     const name = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 100).trim();
     if (!body) return { ok: false, error: "There's nothing to note." };
     if (body.length > NOTE_MAX) return { ok: false, error: `That's too long for one note (over ${NOTE_MAX.toLocaleString('en-US')} characters). Split it or shorten it.` };
-    if (holdsSecret(`${name}\n${body}`)) return { ok: false, error: 'The Second Brain will not save passwords, keys or other secrets.' };
+    if (holdsSecret(`${name}\n${body}`)) return { ok: false, error: secretRefusal(`${name}\n${body}`) };
     const id = randomBytes(16).toString('hex');
     const label = name || body.split(/\s+/).slice(0, 8).join(' ').replace(/[.,;:!?]+$/, '');
     const when = localIso(now);
@@ -497,7 +543,7 @@ export class Brain {
     if (!rawName) return { ok: false, error: 'Give a filename for the image.' };
     const cleanCaption = String(caption || '').replace(/[\r\n]+/g, ' ').replace(/[[\]]/g, '').trim();
     const cleanCredit = String(credit || '').replace(/[\r\n]+/g, ' ').trim();
-    if (holdsSecret(`${cleanCaption}\n${cleanCredit}`)) return { ok: false, error: 'The Second Brain will not save passwords, keys or other secrets.' };
+    if (holdsSecret(`${cleanCaption}\n${cleanCredit}`)) return { ok: false, error: secretRefusal(`${cleanCaption}\n${cleanCredit}`) };
 
     let targetDir = this.inbox;
     let targetFile = resolveInboxNote(targetDir, noteQuery);
@@ -544,10 +590,10 @@ export class Brain {
     writeFileSync(join(attDir, storedName), bytes, { flag: 'wx' });
 
     const notePath = join(targetDir, targetFile);
-    const existing = readFileSync(notePath, 'utf8').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
     const mdImage = `![${cleanCaption}](attachments/${storedName})`;
     const addition = cleanCredit ? `\n\n${mdImage}\n\n*${cleanCredit}*\n` : `\n\n${mdImage}\n`;
-    writeFileSync(notePath, existing + addition, 'utf8');
+    // in turn and in one piece: another assistant may be adding to this note right now, and half of it must never be read as all of it
+    files.inTurn(notePath, () => files.saveWhole(notePath, files.patiently(() => readFileSync(notePath, 'utf8')).replace(/\r\n?/g, '\n').replace(/\n+$/, '') + addition));
 
     return { ok: true, note: targetFile, attachment: `attachments/${storedName}`, type, bytes: bytes.length };
   }
@@ -556,19 +602,23 @@ export class Brain {
   // They are written straight to the handoffs folder (no review) and read back live, so they don't wait for an update.
   // One topic has one current handoff: a new one moves the older ones on it (and any it names in `replaces`) to the
   // Replaced folder, and hands their text back, so nothing that is still true gets lost. `keep`: a job's log, moves nothing.
-  saveHandoff({ topic = '', summary = '', decided = '', still_open = '', next_steps = '', replaces = '', via = '', keep = false } = {}, now = new Date()) {
+  // ChatGPT's and Claude's programs save one after the other (inTurn): at the same moment each moved the other's away, and none was left.
+  saveHandoff(handoff, now = new Date()) {
     if (!this.handoffs) return { ok: false, error: 'Handoffs are switched off for this assistant.' };
+    mkdirSync(this.handoffs, { recursive: true });
+    return inTurn(join(this.handoffs, 'handoffs'), () => this._saveHandoff(handoff, now));
+  }
+  _saveHandoff({ topic = '', summary = '', decided = '', still_open = '', next_steps = '', replaces = '', via = '', keep = false } = {}, now) {
     const clean = s => String(s || '').replace(/\r\n?/g, '\n').trim();
     const name = clean(topic).replace(/\s+/g, ' ').slice(0, 100).trim();
     const parts = { summary: clean(summary), decided: clean(decided), still_open: clean(still_open), next_steps: clean(next_steps) };
     if (!name || !parts.summary) return { ok: false, error: 'A handoff needs a topic and a summary.' };
     const all = [name, ...Object.values(parts)].join('\n');
     if (all.length > NOTE_MAX) return { ok: false, error: `That handoff is too long (over ${NOTE_MAX.toLocaleString('en-US')} characters). Keep it to the essentials.` };
-    if (holdsSecret(all)) return { ok: false, error: 'The Second Brain will not save passwords, keys or other secrets.' };
+    if (holdsSecret(all)) return { ok: false, error: secretRefusal(all) };
     const when = localIso(now);
     const source = String(via || this.client || 'mcp').replace(/[^\w.-]/g, '').slice(0, 40) || 'mcp';
     const safe = name.normalize('NFC').replace(/[<>:"/\\|?*#^[\]\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/[.,;: ]+$/, '') || 'handoff';
-    mkdirSync(this.handoffs, { recursive: true });
     let file = join(this.handoffs, `${when.slice(0, 10)} ${when.slice(11, 13)}${when.slice(14, 16)} ${safe} (${source}).md`);
     if (existsSync(file)) file = file.replace(/\.md$/, ` ${randomBytes(3).toString('hex')}.md`);
     const yaml = s => JSON.stringify(String(s).replace(/[\r\n\t]+/g, ' ').trim());
@@ -580,12 +630,13 @@ export class Brain {
       writeFileSync(file, ['---', `title: ${yaml(name)}`, `created: ${when}`, `source: ${source}`, 'type: handoff', 'ai_generated: true', '---', '', ...body, ''].join('\n'), { flag: 'wx' });
     } catch (e) { return { ok: false, error: `The handoff couldn't be saved (${e.code || e.message}).` }; }
     const replaced = keep ? [] : this.replaceHandoffs([name, ...[replaces].flat().flatMap(t => String(t || '').split('\n'))], file);
-    return { ok: true, saved: { topic: name, time: when, via: source }, ...(replaced.length ? { replaced, check: 'Yours is now the only current handoff on this. If something in the replaced text is still true and missing from yours, save yours again with it.' } : {}), where: "the user's Second Brain handoffs. Every assistant connected to his brain sees it with recent_handoffs." };
+    return { ok: true, saved: { topic: name, time: when, via: source }, ...(replaced.length ? { replaced, check: 'Yours is now the only current handoff on this. If something in the replaced text is still true and missing from yours, save yours again with it.' } : {}),
+      ...(body.join('\n').length > HANDOFF_SHOWN ? { long: `The next assistant sees the first ${HANDOFF_SHOWN.toLocaleString('en-US')} characters, and the rest only when it asks for this one alone. Put what matters most first.` } : {}), where: "the user's Second Brain handoffs. Every assistant connected to his brain sees it with recent_handoffs." };
   }
 
   // Moves every current handoff on these topics out of the way, except `file`, and returns what they said, newest first.
   replaceHandoffs(topics, file) {
-    const keys = new Set(topics.map(topicKey).filter(Boolean)), out = [];
+    const keys = new Set(topics.map(topicKey).filter(Boolean)), shown = new Set(), out = [];
     for (const f of readdirSync(this.handoffs).filter(f => /\.md$/i.test(f)).sort().reverse()) {
       const from = join(this.handoffs, f);
       if (from === file) continue;
@@ -596,8 +647,11 @@ export class Brain {
         let to = join(this.handoffs, REPLACED, f);
         if (existsSync(to)) to = to.replace(/\.md$/i, ` ${randomBytes(3).toString('hex')}.md`);
         renameSync(from, to);
-        // the newest in full, the rest by name: older ones were already taken up by it
-        out.push({ topic: redact(title), time: field(front, 'created') || '', via: field(front, 'source') || '', ...(out.length ? {} : { text: redact(raw.replace(FRONT, '').trim()).slice(0, HANDOFF_SHOWN) }) });
+        // the newest on each topic whole, because whoever saves has to carry over what is still true; the rest by name: older ones on
+        // the same topic were already taken up by it
+        const key = topicKey(title);
+        out.push({ topic: redact(title), time: field(front, 'created') || '', via: field(front, 'source') || '', ...(shown.has(key) ? {} : { text: redact(raw.replace(FRONT, '').trim()) }) });
+        shown.add(key);
       } catch { /* open elsewhere or gone: it stays, and the newer one is listed first */ }
     }
     return out;
@@ -622,14 +676,17 @@ export class Brain {
       const text = raw.replace(FRONT, '').trim();
       const lower = terms.length ? text.toLowerCase() : '', found = terms.map(t => Math.min(lower.split(t).length - 1, 3));
       if (terms.length && !found.some(Boolean)) continue;
-      out.push({ found,  topic: redact(field(front, 'title') || f), time: created, via: field(front, 'source') || '', ...(folder === old ? { replaced: true } : {}), text: redact(text).slice(0, HANDOFF_SHOWN), ...(text.length > HANDOFF_SHOWN ? { cut: `only the first ${HANDOFF_SHOWN} characters` } : {}) });
+      out.push({ found,  topic: redact(field(front, 'title') || f), time: created, via: field(front, 'source') || '', ...(folder === old ? { replaced: true } : {}), text: redact(text) });
     }
     // a rare query word counts for more than one every handoff has, saying it again counts a little, and then the
     // newest first (the sort keeps the date order), so a day of other work can't bury the right one
     const rare = terms.map((_, i) => Math.log(1 + out.length / (out.filter(h => h.found[i]).length || 1)));
     const score = h => h.found.reduce((sum, n, i) => sum + (n ? rare[i] * (1 + n / 10) : 0), 0);
-    out.sort((a, b) => score(b) - score(a));
-    return { ok: true, handoffs: out.slice(0, n).map(({ found, ...h }) => h) };
+    const asked = topicKey(query), exact = h => (asked && topicKey(h.topic) === asked ? 1 : 0);   // a query that is a topic brings that one
+    out.sort((a, b) => exact(b) - exact(a) || score(b) - score(a));
+    // asked for one, it comes whole: that is the way to the end of a long one
+    return { ok: true, handoffs: out.slice(0, n).map(({ found, ...h }) => (n === 1 || h.text.length <= HANDOFF_SHOWN ? h
+      : { ...h, text: h.text.slice(0, HANDOFF_SHOWN), cut: `only the first ${HANDOFF_SHOWN} of ${h.text.length} characters; for all of it, ask again with its topic as query and limit 1` })) };
   }
 }
 

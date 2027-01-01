@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSy
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadStore, mergeItems, listUpcoming, whenLabel, sameThing, renderNote, prune, resolveWhen, isAbsoluteDay } from '../scripts/upcoming-core.mjs';
+import { loadStore, mergeItems, listUpcoming, whenLabel, sameThing, renderNote, prune, resolveWhen, isAbsoluteDay, ymd } from '../scripts/upcoming-core.mjs';
 import { canvasItems, run, saidInText, excerpt, noteParts } from '../scripts/upcoming.mjs';
 import { upcomingTools, createServer } from '../scripts/brain-mcp.mjs';
 import { todayGroups } from '../src/tabs.js';
@@ -106,6 +106,14 @@ test('a test or an event is over once its day has passed, and only what is due o
   assert.deepEqual(listUpcoming(store, { now: NOW }).map(i => i.title), ['Old due', 'Old task', 'Dinner tonight']);
   assert.doesNotMatch(renderNote(store, NOW), /Old (test|event)/);
   assert.deepEqual(todayGroups(store.items, NOW).map(g => [g.key, g.items.map(i => i.title)]), [['overdue', ['Old due', 'Old task']], ['today', ['Dinner tonight']]]);
+});
+
+test('a task for a clock time goes after one day, a deadline with a time stays overdue', () => {
+  const store = { items: [] };
+  mergeItems(store, [{ title: 'Pick up Sam', kind: 'task', date: '2030-03-09', time: '15:00' }, { title: 'Call back', kind: 'task', date: '2030-03-10', time: '15:00' },
+    { title: 'Send the form', kind: 'due', date: '2030-03-09', time: '16:00' }], NOW);
+  assert.deepEqual(listUpcoming(store, { now: NOW }).map(i => i.title), ['Send the form', 'Call back']);
+  assert.deepEqual(todayGroups(store.items, NOW).flatMap(g => g.items.map(i => i.title)), ['Send the form', 'Call back']);
 });
 
 test('the note groups what is overdue, close and later, and old items are forgotten', () => {
@@ -429,4 +437,13 @@ test('one plan in other words is listed once, and errands that only look alike s
   const same = (a, b) => sameThing({ date: '2030-03-12', title: a }, { date: '2030-03-12', title: b });
   for (const [a, b] of [['Pick up Sam', 'Sam pickup'], ['Go pick up Sam', 'Sam pickup'], ['Pick Sam up', 'Sam pickup'], ['Dentist appointment', 'Go to the dentist'], ['Take out the trash', 'Trash out']]) assert.ok(same(a, b), `${a} = ${b}`);
   for (const [a, b] of [['Pick up Sam', 'Pick up groceries'], ['Wash the car', 'Wash the sheets'], ['Take out the trash', 'Take out the chicken'], ['Call mom', 'Call grandma']]) assert.ok(!same(a, b), `${a} is not ${b}`);
+});
+
+test('saving a handoff shows what is still on the list, so finished things get ticked', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sb-up-')), 'upcoming.json');
+  upcomingTools(path).add({ title: 'Art project', date: ymd(new Date()), kind: 'due' });
+  const server = createServer({ brain: { inbox: null, handoffs: '.', saveHandoff: () => ({ ok: true }) }, upcoming: path });
+  server.handle({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 't' } } });
+  const said = await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'save_handoff', arguments: { topic: 'T', summary: 'Art project is skipped.' } } });
+  assert.match(said.result.content[0].text, /still_on_list.*Art project/s);
 });

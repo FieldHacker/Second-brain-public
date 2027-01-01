@@ -38,6 +38,12 @@ export function isAbsoluteDay(phrase) {
 export const normTitle = s =>String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export const itemId = (kind, date, title) => createHash('sha1').update(`${kind}|${date}|${normTitle(title)}`).digest('hex').slice(0, 10);
 
+// Stricter than sameThing, for changing what is there: "Buy snacks for the swim meet" has the words of "Swim meet" and is another plan.
+export function sameWords(a, b) {
+  const wa = titleWords(a.title), wb = titleWords(b.title);
+  return sameThing(a, b) && [...wa].filter(w => wb.has(w)).length >= 0.75 * Math.max(wa.size, wb.size);
+}
+
 // Two items are the same thing when they fall on the same day and share most of their words
 // ("Anatomy test" and "anatomy unit 4 test"), so a transcript and Canvas don't list one test twice.
 export function sameThing(a, b) {
@@ -175,8 +181,9 @@ export function markItemDone(store, { id = '', title = '', undo = false, at = nu
 }
 
 // Something due or to do stays on the list for three days after its day. A test or an event is over then, not overdue.
+// A task with a clock time ("pick up Sam at 3") was for then: it stays one day more and goes.
 export function listUpcoming(store, { days = 7, include_done = false, now = new Date() } = {}) {
-  const back = i => (i.done ? -1 : i.kind === 'test' || i.kind === 'event' ? 0 : -3);
+  const back = i => (i.done ? -1 : i.kind === 'test' || i.kind === 'event' ? 0 : i.kind === 'task' && i.time ? -1 : -3);
   return store.items
     .filter(i => (include_done || !i.done) && daysUntil(i.date, now) <= days && daysUntil(i.date, now) >= back(i))
     .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99') || a.title.localeCompare(b.title))
