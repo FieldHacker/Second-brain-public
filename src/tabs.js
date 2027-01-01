@@ -46,9 +46,11 @@ export function upcomingForPage(store, now = new Date()) {
   return upcomingItems(store).filter(i => { const n = daysFromToday(i.date, now); return n >= -14 && n <= 120; });
 }
 
+// How long past its day an open item still shows: as scripts/upcoming-core.mjs does.
+const lateBy = i => (i.kind === 'test' || i.kind === 'event' ? 0 : i.kind === 'task' && i.time ? -1 : -3);
 // Today's list: open items from three days back to two weeks ahead, in the groups the Upcoming note uses.
 export function todayGroups(items, now = new Date(), days = 14) {
-  const open = items.filter(i => !i.done).map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= (i.kind === 'test' || i.kind === 'event' ? 0 : -3) && i.n <= days)
+  const open = items.filter(i => !i.done).map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= lateBy(i) && i.n <= days)
     .sort((a, b) => a.n - b.n || (a.time || '99').localeCompare(b.time || '99') || a.title.localeCompare(b.title));
   const rules = [['overdue', 'Overdue', i => i.n < 0], ['today', 'Today', i => i.n === 0], ['tomorrow', 'Tomorrow', i => i.n === 1],
     ['week', 'This week', i => i.n < 7], ['later', 'Later', () => true]];
@@ -134,7 +136,7 @@ export function courseCards(nodes, items, now = new Date()) {
 // What's open for one course, from a few days late (tests and events only ahead) to `days` ahead, soonest first
 export function courseItems(items, card, now = new Date(), days = 60) {
   return items.filter(i => !i.done && (sameCourse(squash(i.course), card.key) || sameCourse(squash(i.course), squash(card.name))))
-    .map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= (i.kind === 'test' || i.kind === 'event' ? 0 : -3) && i.n <= days)
+    .map(i => ({ ...i, n: daysFromToday(i.date, now) })).filter(i => i.n >= lateBy(i) && i.n <= days)
     .sort((a, b) => a.n - b.n || (a.time || '99').localeCompare(b.time || '99'));
 }
 // The unit being taught now: the one with the newest notes in the last three weeks

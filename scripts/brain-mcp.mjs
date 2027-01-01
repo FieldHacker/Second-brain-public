@@ -29,7 +29,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Brain, MAX_RESULTS, READ_MAX } from './brain-core.mjs';
 import { readFileSync as readText } from 'node:fs';
-import { loadStore, changing, saveStore, mergeItems, listUpcoming, recentAnnouncements, cleanItem, markItemDone, applyTicks, ymd, KINDS } from './upcoming-core.mjs';
+import { loadStore, changing, saveStore, mergeItems, sameThing, sameWords, listUpcoming, recentAnnouncements, cleanItem, markItemDone, applyTicks, ymd, KINDS, PARTS } from './upcoming-core.mjs';
 import { createDelegation, DELEGATE_NOTE, TARGETS } from './delegate.mjs';
 import { shareNotes } from './share.mjs';
 import { createBoard, BOARD_TOOLS, BOARD_NOTE } from './board.mjs';
@@ -175,7 +175,7 @@ export function toolList({ arms = '', inbox = false, handoffs = false, upcoming 
       type: 'object',
       properties: {
         query: { type: 'string', description: 'A few keywords for the topic, such as "pen plotter" or "Canvas sync". Leave empty for the latest of any topic.' },
-        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'How many to return (default 5).' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'How many to return (default 5). With 1, a long one comes whole.' },
         days: { type: 'integer', minimum: 1, maximum: 3650, description: 'Only handoffs from the last this many days.' },
       },
       additionalProperties: false,
@@ -184,8 +184,8 @@ export function toolList({ arms = '', inbox = false, handoffs = false, upcoming 
   }, {
     name: 'save_handoff', title: 'Leave a handoff for the next AI',
     description: "Save a short handoff to the user's Second Brain so the next assistant he talks to (ChatGPT, Codex or Claude) can continue. "
-      + 'Do it without being asked when a conversation reaches a decision, finishes a piece of work, or he moves on; one per topic per '
-      + 'conversation, updated with a new one if things change. It is saved at once and every connected assistant can read it. Write '
+      + 'Do it without being asked when a conversation reaches a decision, finishes a piece of work, or he moves on. Each topic has one '
+      + 'current handoff: yours replaces the older one, so write the whole current state. The answer shows what was replaced. It is saved at once and every connected assistant can read it. Write '
       + 'full sentences that make sense without this conversation. Never include a password, key or other secret: it will be refused.',
     inputSchema: {
       type: 'object',
@@ -260,6 +260,25 @@ export function toolList({ arms = '', inbox = false, handoffs = false, upcoming 
   return tools;
 }
 
+// What an assistant gave for a reminder, as the list needs it, or { error }. Times are often said as "7pm" or "4:30 PM"; those that
+// couldn't be read were left out and the answer was still ok, so the reminder came at no time at all.
+const NOTE_LONGEST = 300;   // what cleanItem keeps
+export function readReminder(a) {
+  const out = { ...a }, said = String(a.time ?? '').trim();
+  if (said) {
+    const m = /^(\d{1,2})(?::([0-5]\d))?\s*(?:([ap])\.?\s?m\.?)?$/i.exec(said), half = m?.[3]?.toLowerCase();
+    const hour = m && (half ? (+m[1] >= 1 && +m[1] <= 12 ? (+m[1] % 12) + (half === 'p' ? 12 : 0) : -1) : m[2] && +m[1] <= 23 ? +m[1] : -1);
+    if (!m || hour < 0) return { error: `time has to be HH:MM in 24 hours, such as 19:00, and "${said.slice(0, 40)}" isn't. Nothing was saved.` };
+    out.time = `${String(hour).padStart(2, '0')}:${m[2] || '00'}`;
+  }
+  if (a.kind) {
+    out.kind = /\b(?:quiz|exam|midterm)/i.test(a.kind) ? 'test' : /homework|assignment/i.test(a.kind) ? 'due' : /reminder|to-?do/i.test(a.kind) ? 'task' : String(a.kind).trim().toLowerCase();
+    if (!KINDS.includes(out.kind)) return { error: `kind is one of ${KINDS.join(', ')}. Nothing was saved.` };
+  }
+  if (String(a.note || '').length > NOTE_LONGEST) return { error: `note can hold at most ${NOTE_LONGEST} characters. Nothing was saved.` };
+  return out;
+}
+
 // The upcoming list, read and written live so a reminder one assistant adds shows up for the next at once.
 // Boxes the user ticked in the Upcoming note (notePath) count at once, before the next extractor run.
 export function upcomingTools(path, now = () => new Date(), notePath = null) {
@@ -276,13 +295,24 @@ export function upcomingTools(path, now = () => new Date(), notePath = null) {
         announcements: recentAnnouncements(store, t) };
     }),
     add: (a, via = '') => changing(path, () => {
-      const t = now(), it = cleanItem({ ...a, source: 'added by an assistant', via: via || 'assistant' }, t);
+      const asked = readReminder(a);
+      if (asked.error) return { ok: false, error: asked.error };
+      const t = now(), it = cleanItem({ ...asked, source: 'added by an assistant', via: via || 'assistant' }, t);
       if (!it) return { ok: false, error: 'add_reminder needs a title and a date as YYYY-MM-DD.' };
       if (it.date < ymd(new Date(+t - 864e5))) return { ok: false, error: `${it.date} is already past; today is ${ymd(t)}.` };
       const store = load();
+      const named = store.items.find(i => i.id === it.id), same = named || store.items.find(i => sameThing(i, it));
       const isNew = mergeItems(store, [it], t) > 0;
+      // added again with a time: that is when it is now, in other words too ("Pick up Sam" for "Sam pickup"); Canvas knows its own times best
+      if (same && it.time && (named || (/^added /.test(same.source || '') && sameWords(same, it)))) {
+        if (!PARTS.some(k => same[k] === it.time)) for (const k of PARTS) delete same[k];
+        same.time = it.time;
+      }
       saveStore(path, store);
-      return { ok: true, saved: it.title, date: it.date, already_there: !isNew };
+      const kept = same || it;
+      return { ok: true, saved: it.title, date: it.date, ...(kept.time ? { time: kept.time } : {}), kind: kept.kind, already_there: !isNew,
+        ...(same?.done ? { done: true, id: same.id } : {}), ...(same && same.title !== it.title ? { on_the_list_as: same.title } : {}),
+        ...(it.time && kept.time !== it.time ? { time_stays: `It is on the list at ${kept.time}, from ${same.source || 'elsewhere'}, and that was not changed. Tell the user if ${it.time} is right.` } : {}) };
     }),
     done: ({ id = '', title = '', undo = false } = {}) => changing(path, () => {
       const store = load(), t = now();
@@ -300,6 +330,9 @@ export function upcomingTools(path, now = () => new Date(), notePath = null) {
 function checkArgs(schema, args) {
   if (args == null) args = {};
   if (typeof args !== 'object' || Array.isArray(args)) return 'arguments must be an object';
+  // null means "not given" to a client that fills in every argument, but not to the defaults in the tools.
+  // An object stays as it is, for run_tool: without its arguments it only describes the tool, and that would look like it ran.
+  for (const key of Object.keys(args)) if (args[key] === null && schema.properties?.[key]?.type !== 'object') delete args[key];
   for (const key of schema.required || []) if (args[key] === undefined) return `${key} is required`;
   for (let [key, value] of Object.entries(args)) {
     const spec = schema.properties?.[key];
@@ -333,6 +366,15 @@ export function createServer({ brain, armsLabel = '', client = '', log = () => {
   let legacy = null, legacyClient = '';
   const error = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
 
+  // reading every note's links takes seconds in a big folder, so it goes in slices and other calls get their turn
+  const relatedTo = async a => {
+    try {
+      if (brain.indexChanged()) brain.load();
+      await brain.readLinks();
+      return brain.related(a);
+    } catch (e) { log(`related_notes failed: ${e.stack || e.message}`); return { ok: false, error: `The Second Brain couldn't answer that: ${e.message}` }; }
+  };
+
   function callTool(params, via) {
     const tool = byName.get(params?.name);
     if (!tool) return { protocolError: [-32602, `Unknown tool: ${String(params?.name)}`] };
@@ -344,13 +386,21 @@ export function createServer({ brain, armsLabel = '', client = '', log = () => {
       try {
         if (tool.name === 'search_brain') result = brain.searchMeaning(a);
         else if (tool.name === 'read_note') result = a.path || a.title ? brain.read({ ...a, section: a.section ?? a.heading }) : { ok: false, error: 'Give the path of a note (from search_brain) or its exact title.' };
-        else if (tool.name === 'related_notes') result = a.path || a.title ? brain.related(a) : { ok: false, error: 'Give the path of a note (from search_brain) or its exact title.' };
+        else if (tool.name === 'related_notes') result = a.path || a.title ? relatedTo(a) : { ok: false, error: 'Give the path of a note (from search_brain) or its exact title.' };
         else if (tool.name === 'recent_notes') result = brain.recent(a);
         else if (tool.name === 'brain_status') result = brain.status();
         else if (tool.name === 'share_notes') result = shareNotes({ root: brain.notesRoot, ...a, allowed: arm => brain.shared(arm) });
         else if (tool.name === 'note_to_brain') result = brain.propose({ ...a, via: client || via });
         else if (tool.name === 'recent_handoffs') result = brain.recentHandoffs(a);
-        else if (tool.name === 'save_handoff') result = brain.saveHandoff({ ...a, via: client || via });
+        else if (tool.name === 'save_handoff') {
+          result = brain.saveHandoff({ ...a, via: client || via });
+          // what was finished or dropped in a chat stayed on the list unless someone ticked it: show the list right then
+          if (result.ok && up) {
+            const items = (() => { try { return up.list({ days: 30 }).items; } catch { return []; } })();
+            if (items.length) result = { ...result, still_on_list: items.slice(0, 25).map(i => ({ id: i.id, title: i.title, date: i.date })),
+              tick: 'If this handoff says one of these is finished, submitted, skipped or dropped, call mark_done with its id now.' };
+          }
+        }
         else if (tool.name === 'upcoming') result = up.list(a);
         else if (tool.name === 'add_reminder') result = up.add(a, client || via);
         else if (tool.name === 'mark_done') result = up.done({ ...a, undo: a.undo ?? a.done === false });
